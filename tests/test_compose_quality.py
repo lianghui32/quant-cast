@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from quant_cast.core.config import load_config
@@ -45,11 +46,13 @@ def test_illustration_image_never_enters_caption_band(tmp_path):
     card = Image.open(out).convert("RGB")
     w, h = card.size
     tag_h = int(renderer.font_small.size * renderer.line_spacing * 2)
-    band = card.crop((0, h - tag_h, w, h))
+    band = np.asarray(card.crop((0, h - tag_h, w, h)))
+    top = np.asarray(card.crop((0, 0, w, h - tag_h)))
+    red = np.array((255, 0, 0), dtype=np.uint8)
     # 标签带内只允许背景色与标签文字，绝不出现图片像素（纯红）
-    assert (255, 0, 0) not in set(band.getdata())
+    assert not (band == red).all(axis=-1).any()
     # 图片本身确实被渲染进了上部区域
-    assert (255, 0, 0) in set(card.crop((0, 0, w, h - tag_h)).getdata())
+    assert (top == red).all(axis=-1).any()
 
 
 def test_illustration_without_image_falls_back_to_panel(tmp_path):

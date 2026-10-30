@@ -5,7 +5,6 @@ Remotion 渲染器为 Phase 2 的可替换实现，scene 契约不变。
 """
 from __future__ import annotations
 
-import textwrap
 from pathlib import Path
 
 import matplotlib

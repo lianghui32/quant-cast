@@ -1,7 +1,6 @@
 """s1 内容解析：Markdown 文章 → 结构化 ArticleDoc（标题/段落/代码/公式）。"""
 from __future__ import annotations
 
-import json
 import re
 
 from ..core.pipeline import Context
