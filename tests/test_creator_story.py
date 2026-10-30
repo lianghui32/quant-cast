@@ -103,7 +103,9 @@ def test_s3_refiner_degrades_without_llm():
 
 def test_s3_refiner_backfills_prompts(monkeypatch):
     """LLM 可用时精修回填 prompt_zh / prompt_en / negative_prompt 三件套。"""
-    from quant_cast.stages import s3_assets as s3
+    import importlib
+
+    s3 = importlib.import_module("quant_cast.stages.s3_assets")
 
     config = load_config("creator_story")
     ctx = make_context(config, "s3cr_" + uuid.uuid4().hex[:6])
