@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+.venv/
+.env
+data/runs/
+data/output/
+data/graph_checkpoints.db
+data/api_tasks.json
+data/inputs/.watched.json
+.pytest_cache/
+remotion/node_modules/
+remotion/out/
+remotion/storyboard.json
+remotion/public/
+*.log

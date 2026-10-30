@@ -1,0 +1,26 @@
+# 视觉风格：深蓝量化风（剪映风统一版）
+# 配色依据《docs/短视频字幕配色调研.md》：深色底关键词高亮用亮黄（黑底对比度 8.5:1 WCAG AAA，
+# 深色背景留存 +23%）；标题保留冷蓝（专业信任色）；风险提示用淡红小字
+name: quant_dark
+colors:
+  background: "#0E1420"
+  panel: "#1A2333"
+  primary: "#4DA3FF"      # 标题/分点序号（冷蓝：专业信任）
+  accent: "#FFEB3B"       # 关键词/钩子/公式/价格（亮黄：黑底 8.5:1，必须配描边）
+  warning: "#FF6B6B"      # 风险提示/禁忌（淡红小字）
+  text: "#E8EEF7"
+  subtext: "#9AA7BC"
+  code_bg: "#101826"
+  code_highlight: "#23344F"
+fonts:
+  # Windows 自带字体；其他系统改配置即可
+  title: "C:/Windows/Fonts/msyhbd.ttc"   # 微软雅黑 Bold
+  body: "C:/Windows/Fonts/msyh.ttc"
+  mono: "C:/Windows/Fonts/consola.ttf"   # Consolas
+layout:
+  margin: 80
+  title_size: 64
+  body_size: 40
+  code_size: 34
+  line_spacing: 1.5
+logo_text: "QuantCast"

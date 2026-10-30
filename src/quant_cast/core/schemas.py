@@ -1,0 +1,135 @@
+"""阶段间数据契约：所有中间产物均为这些模型的 JSON 序列化。"""
+from __future__ import annotations
+
+from enum import Enum
+from pathlib import Path
+from typing import Any, Optional
+
+from pydantic import BaseModel, Field
+
+
+class BlockType(str, Enum):
+    HEADING = "heading"
+    PARAGRAPH = "paragraph"
+    CODE = "code"
+    MATH = "math"
+
+
+class Block(BaseModel):
+    type: BlockType
+    text: str
+    level: int = 0           # heading 级别
+    language: str = ""       # code block 语言
+
+
+class ArticleDoc(BaseModel):
+    """s1 产物：结构化文章。"""
+    title: str
+    blocks: list[Block]
+    source_path: str = ""
+
+    @property
+    def plain_text(self) -> str:
+        return "\n".join(b.text for b in self.blocks if b.type != BlockType.CODE)
+
+    @property
+    def formulas(self) -> list[str]:
+        return [b.text for b in self.blocks if b.type == BlockType.MATH]
+
+    @property
+    def codes(self) -> list[Block]:
+        return [b for b in self.blocks if b.type == BlockType.CODE]
+
+
+class SceneType(str, Enum):
+    HOOK_TEXT = "hook_text"
+    TEXT_CARD = "text_card"
+    FORMULA = "formula"
+    CODE = "code"
+    SUMMARY = "summary"
+    DISCLAIMER = "disclaimer"
+    # —— 电商带货 ——
+    PRODUCT_SHOWCASE = "product_showcase"
+    PRICE_TAG = "price_tag"
+    CTA_END = "cta_end"
+    # —— AI 素材生成 ——
+    ILLUSTRATION = "illustration"
+    AVATAR_TALKING = "avatar_talking"
+
+
+class SceneVisual(BaseModel):
+    text: str = ""
+    heading: str = ""
+    body: str = ""
+    latex: str = ""
+    code: str = ""
+    language: str = "python"
+    highlight_lines: list[int] = Field(default_factory=list)
+    points: list[str] = Field(default_factory=list)
+    # —— 电商字段 ——
+    product_name: str = ""
+    price: str = ""
+    original_price: str = ""       # 划线价（用于价格锚点对比）
+    image_path: str = ""
+    # —— AI 素材生成字段 ——
+    prompt: str = ""              # illustration 的文生图提示词
+    avatar_video_path: str = ""   # avatar_talking 生成的数字人视频
+
+
+class ProductInfo(BaseModel):
+    """电商商品卡：s1（product_card 解析器）产物。"""
+    name: str
+    selling_points: list[str] = Field(default_factory=list)  # 核心卖点
+    price: str = ""                                          # 展示价
+    original_price: str = ""                                 # 划线价
+    target_audience: str = ""                                # 目标人群
+    image_path: str = ""                                     # 白底图/场景图
+    source: str = ""
+
+
+class Scene(BaseModel):
+    id: int
+    type: SceneType
+    narration: str = ""                 # 口播文本
+    visual: SceneVisual = Field(default_factory=SceneVisual)
+    duration_hint: float = 4.0
+    # —— 以下由后续阶段回填 ——
+    voice_id: str = "narrator"          # 预留：多角色配音（剧本 profile）
+    audio_path: Optional[str] = None
+    audio_duration: Optional[float] = None
+    start: Optional[float] = None       # 全局时间轴（秒）
+    end: Optional[float] = None
+    card_path: Optional[str] = None     # 场景卡片图
+    video_path: Optional[str] = None    # 场景视频片段
+
+
+class Storyboard(BaseModel):
+    """s2 产物，唯一事实源；s5 回填音频时间轴后驱动 s6 合成。"""
+    title: str
+    hashtags: list[str] = Field(default_factory=list)
+    scenes: list[Scene]
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class StageStatus(str, Enum):
+    PENDING = "pending"
+    DONE = "done"
+    FAILED = "failed"
+
+
+class TaskState(BaseModel):
+    """断点续跑状态：记录每阶段状态与产物路径。"""
+    task_id: str
+    profile: str
+    stages: dict[str, StageStatus] = Field(default_factory=dict)
+    artifacts: dict[str, str] = Field(default_factory=dict)
+    error: Optional[str] = None
+
+    def save(self, task_dir: Path) -> None:
+        (task_dir / "task_state.json").write_text(
+            self.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+    @classmethod
+    def load(cls, task_dir: Path) -> "TaskState":
+        return cls.model_validate_json((task_dir / "task_state.json").read_text(encoding="utf-8"))

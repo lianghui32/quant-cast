@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QuantCast · 视频生成控制台</title>
+<style>
+  /* ============ 剪映风设计令牌（近黑底 + 青蓝紫霓虹渐变 + 辉光） ============ */
+  :root {
+    --bg: #07070c;
+    --panel: rgba(20, 20, 30, 0.72);
+    --panel-2: #16161f;
+    --panel-3: #1f1f2b;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #f4f5fa;
+    --muted: #8b91a3;
+    --cyan: #00e1ff;
+    --blue: #4d7cff;
+    --purple: #b14bff;
+    --pink: #ff4d9d;
+    --accent: #4d7cff;
+    --grad-main: linear-gradient(100deg, #00e1ff 0%, #4d7cff 48%, #b14bff 100%);
+    --grad-warm: linear-gradient(100deg, #b14bff 0%, #ff4d9d 100%);
+    --glow-blue: 0 4px 24px rgba(77, 124, 255, 0.35);
+    --green: #2fe6a0;
+    --yellow: #ffc53d;
+    --red: #ff5c6c;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* 作者样式会覆盖 UA 的 [hidden]{display:none}，必须显式声明，
+     否则 .modal-mask/.row/.ghost-btn/.dot 等设了 display 的元素无法隐藏 */
+  [hidden] { display: none !important; }
+  ::selection { background: rgba(77, 124, 255, 0.4); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.12); border-radius: 999px;
+    border: 2px solid transparent; background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(77, 124, 255, 0.55); background-clip: content-box; }
+  :focus-visible { outline: 2px solid rgba(0, 225, 255, 0.55); outline-offset: 2px; }
+  body {
+    font-family: "MiSans", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(900px 480px at 88% -6%, rgba(0, 225, 255, 0.10), transparent 60%),
+      radial-gradient(1000px 560px at -8% 108%, rgba(177, 75, 255, 0.13), transparent 60%),
+      radial-gradient(640px 420px at 60% 40%, rgba(77, 124, 255, 0.06), transparent 60%),
+      var(--bg);
+    background-attachment: fixed;
+    color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 28px; border-bottom: 1px solid var(--border);
+    background: rgba(7, 7, 12, 0.72); backdrop-filter: blur(16px);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header .logo {
+    width: 38px; height: 38px; border-radius: 11px;
+    background: var(--grad-main);
+    display: grid; place-items: center; font-size: 19px;
+    box-shadow: 0 0 18px rgba(77, 124, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+  header h1 {
+    font-size: 19px; font-weight: 800; letter-spacing: .3px;
+    background: var(--grad-main); -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; color: var(--cyan);
+  }
+  header .spacer { margin-left: auto; }
+  .ghost-btn {
+    background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border); color: var(--muted);
+    padding: 7px 14px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    text-decoration: none; display: inline-block; transition: all .15s;
+  }
+  .ghost-btn:hover {
+    color: #fff; border-color: rgba(0, 225, 255, 0.55);
+    box-shadow: 0 0 14px rgba(0, 225, 255, 0.25);
+  }
+  .layout { display: grid; grid-template-columns: 350px 1fr; gap: 20px; padding: 22px 28px; }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 20px;
+    backdrop-filter: blur(14px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 32px rgba(0, 0, 0, 0.35);
+  }
+  .card > h2 { font-size: 15px; margin-bottom: 14px; display: flex; align-items: center; gap: 8px; font-weight: 700; }
+  .card > h2::before { content: ""; width: 4px; height: 16px; border-radius: 2px;
+    background: var(--grad-main); box-shadow: 0 0 10px rgba(0, 225, 255, 0.6); }
+  .card > h2 .count { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 400; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 5px; }
+  input[type=text], input[type=number], input[type=password], select, textarea {
+    width: 100%; background: rgba(255, 255, 255, 0.04); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px;
+    font-size: 13px; outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  select option { background: var(--panel-2); color: var(--text); }
+  input[type=checkbox] { accent-color: var(--blue); }
+  input:focus, select:focus, textarea:focus {
+    border-color: rgba(0, 225, 255, 0.55);
+    box-shadow: 0 0 0 3px rgba(0, 225, 255, 0.12), 0 0 14px rgba(0, 225, 255, 0.18);
+  }
+  input::placeholder, textarea::placeholder { color: #565b6e; }
+  textarea { resize: vertical; min-height: 140px; font-family: inherit; line-height: 1.6; }
+  .radio-group { display: flex; gap: 7px; flex-wrap: wrap; }
+  .radio-group label {
+    margin: 0; cursor: pointer; padding: 6px 12px; border: 1px solid var(--border);
+    border-radius: 999px; font-size: 12px; color: var(--muted); transition: all .15s;
+  }
+  .radio-group input { display: none; }
+  .radio-group label.active {
+    border-color: rgba(0, 225, 255, 0.6); color: #fff;
+    background: rgba(0, 225, 255, 0.10);
+    box-shadow: 0 0 12px rgba(0, 225, 255, 0.22);
+  }
+  .btn {
+    width: 100%; margin-top: 16px; padding: 12px; border: none; border-radius: 12px;
+    font-size: 14px; font-weight: 700; cursor: pointer; color: #fff;
+    background: var(--grad-main);
+    box-shadow: var(--glow-blue), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    transition: transform .1s, box-shadow .15s, opacity .15s;
+  }
+  .btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 32px rgba(77, 124, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  .btn:active { transform: scale(.985); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-sm { width: auto; margin: 0; padding: 8px 14px; font-size: 12px; border-radius: 999px; }
+  .main { display: grid; grid-template-columns: 300px 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 980px) { .main { grid-template-columns: 1fr; } }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .chip {
+    padding: 5px 12px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    border: 1px solid var(--border); color: var(--muted); background: rgba(255, 255, 255, 0.04);
+    transition: all .15s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .chip.active {
+    border-color: transparent; color: #fff;
+    background: var(--grad-main);
+    box-shadow: 0 2px 16px rgba(77, 124, 255, 0.45);
+  }
+  #taskList { list-style: none; display: flex; flex-direction: column; gap: 8px; max-height: 640px; overflow-y: auto; }
+  #taskList li {
+    padding: 11px 13px; border: 1px solid var(--border); border-radius: 12px;
+    cursor: pointer; transition: all .15s; background: rgba(255, 255, 255, 0.03);
+  }
+  #taskList li:hover { border-color: rgba(77, 124, 255, 0.45); }
+  #taskList li.selected {
+    border-color: rgba(0, 225, 255, 0.55);
+    background: rgba(77, 124, 255, 0.10);
+    box-shadow: 0 0 16px rgba(77, 124, 255, 0.22);
+  }
+  #taskList .tid { font-family: ui-monospace, monospace; font-size: 12px; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #taskList .meta { font-size: 11px; color: var(--muted); margin-top: 5px; display: flex; gap: 8px; align-items: center; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+  .badge.success { background: rgba(47,230,160,.12); color: var(--green); }
+  .badge.failed  { background: rgba(255,92,108,.12); color: var(--red); }
+  .badge.running { background: rgba(77,124,255,.16); color: #7ea6ff; }
+  .badge.queued  { background: rgba(255,197,61,.12); color: var(--yellow); }
+  .badge.unknown { background: rgba(139,145,163,.12); color: var(--muted); }
+  .dot { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 999px; background: var(--grad-main); color: #fff; font-size: 10px; font-weight: 700;
+    box-shadow: 0 0 10px rgba(77, 124, 255, 0.6); }
+  .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 26px 0; }
+  .detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .detail-head .tid { font-family: ui-monospace, monospace; font-size: 15px; font-weight: 700;
+    background: var(--grad-main); -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; }
+  .detail-head .meta { font-size: 12px; color: var(--muted); }
+  .stages { display: flex; gap: 5px; flex-wrap: wrap; margin: 14px 0; }
+  .stage {
+    flex: 1; min-width: 64px; text-align: center; padding: 8px 5px; border-radius: 10px;
+    border: 1px solid var(--border); font-size: 10px; color: var(--muted);
+    background: rgba(255, 255, 255, 0.03); transition: all .15s;
+  }
+  .stage.done { background: rgba(0, 225, 255, 0.08); border-color: rgba(0, 225, 255, 0.45); color: var(--cyan);
+    text-shadow: 0 0 12px rgba(0, 225, 255, 0.5); }
+  .stage.failed { background: rgba(255,92,108,.10); border-color: rgba(255,92,108,.5); color: var(--red); }
+  .video-wrap { border-radius: 14px; overflow: hidden; background: #000; margin: 14px 0;
+    box-shadow: 0 0 0 1px var(--border), 0 12px 40px rgba(0, 0, 0, 0.5); }
+  video { width: 100%; max-height: 540px; display: block; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 3px; border-bottom: 1px solid var(--border); margin: 16px 0 14px; flex-wrap: wrap; }
+  .tabs button {
+    background: none; border: none; color: var(--muted); font-size: 13px;
+    padding: 9px 13px; cursor: pointer; position: relative; transition: color .15s;
+  }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.active { color: #fff; }
+  .tabs button.active::after {
+    content: ""; position: absolute; left: 13px; right: 13px; bottom: -1px;
+    height: 2px; border-radius: 2px; background: var(--grad-main);
+    box-shadow: 0 0 12px rgba(0, 225, 255, 0.8);
+  }
+  .scene { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px;
+    background: rgba(255, 255, 255, 0.03); }
+  .scene .head { font-size: 12px; color: var(--cyan); margin-bottom: 6px; }
+  .scene .narration { font-size: 13px; line-height: 1.6; margin-top: 6px; }
+  .scene img, .scene video { max-width: 100%; border-radius: 10px; margin-top: 8px; background: #000; }
+  .kv { font-size: 13px; margin: 6px 0; }
+  .kv b { color: var(--muted); font-weight: 500; margin-right: 6px; }
+  .check { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .check:last-child { border-bottom: none; }
+  .files { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .file { border: 1px solid var(--border); border-radius: 12px; padding: 8px; background: rgba(255, 255, 255, 0.03);
+    font-size: 11px; text-align: center; transition: border-color .15s; }
+  .file:hover { border-color: rgba(77, 124, 255, 0.45); }
+  .file img, .file video { width: 100%; border-radius: 8px; background: #000; margin-bottom: 6px; }
+  .file .fname { color: var(--muted); word-break: break-all; line-height: 1.4; }
+  .file a { color: var(--cyan); text-decoration: none; }
+  .error-box { background: rgba(255,92,108,.08); border: 1px solid rgba(255,92,108,.5); color: #ffd9dd;
+    border-radius: 12px; padding: 12px; font-size: 13px; margin: 12px 0; word-break: break-all; }
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: rgba(22, 22, 31, 0.9); border: 1px solid rgba(0, 225, 255, 0.35); color: var(--text);
+    padding: 12px 20px; border-radius: 999px; font-size: 13px; z-index: 99;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), 0 0 24px rgba(0, 225, 255, 0.15);
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+  .batch { border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-top: 10px; font-size: 12px;
+    background: rgba(255, 255, 255, 0.03); }
+  .batch .bhead { color: var(--cyan); margin-bottom: 6px; }
+  .cover-img { max-width: 150px; border-radius: 12px; border: 1px solid var(--border); }
+  .link { color: var(--cyan); text-decoration: none; cursor: pointer; }
+  .link:hover { text-decoration: underline; }
+  .hint { font-size: 11px; color: #7a8194; margin-top: 4px; line-height: 1.5; }
+
+  /* ---------------- 配置模态框 ---------------- */
+  .modal-mask { position: fixed; inset: 0; background: rgba(4, 4, 10, 0.78); backdrop-filter: blur(8px);
+    display: grid; place-items: center; z-index: 60; padding: 22px; }
+  .modal { background: rgba(18, 18, 27, 0.92); border: 1px solid var(--border-strong); border-radius: 20px;
+    width: min(880px, 100%); max-height: 88vh; display: flex; flex-direction: column;
+    backdrop-filter: blur(20px);
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65), 0 0 60px rgba(77, 124, 255, 0.12); }
+  .modal-head { display: flex; align-items: center; gap: 10px; padding: 15px 20px;
+    border-bottom: 1px solid var(--border); }
+  .modal-head h3 { font-size: 15px; }
+  .modal-body { padding: 6px 20px 18px; overflow-y: auto; }
+  .modal-foot { padding: 13px 20px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px; }
+  .modal-foot .hint { flex: 1; margin: 0; }
+  .cfg-sec { border: 1px solid var(--border); border-radius: 12px; margin-top: 12px;
+    background: rgba(255, 255, 255, 0.03); }
+  .cfg-sec > summary { cursor: pointer; padding: 10px 12px; font-size: 13px; font-weight: 600;
+    list-style: none; user-select: none; }
+  .cfg-sec > summary::-webkit-details-marker { display: none; }
+  .cfg-sec > summary::before { content: "▸ "; color: var(--cyan); font-weight: 400; }
+  .cfg-sec[open] > summary::before { content: "▾ "; }
+  .cfg-sec > summary .n { float: right; font-size: 11px; color: var(--muted); font-weight: 400; }
+  .cfg-sec-body { padding: 2px 12px 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+  @media (max-width: 720px) { .cfg-sec-body { grid-template-columns: 1fr; } }
+  .cfg-group { grid-column: 1 / -1; }
+  .cfg-gname { font-size: 11px; color: var(--cyan); margin: 12px 0 8px; letter-spacing: .5px; }
+  .cfg-leaf { grid-column: span 1; border-radius: 8px; padding: 2px 6px; margin: 0 -6px; }
+  .cfg-leaf.full { grid-column: 1 / -1; }
+  .cfg-leaf.cfg-changed { background: rgba(0, 225, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(0, 225, 255, 0.35); }
+  .cfg-leaf label { margin-top: 8px; }
+  .cfg-bool label { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); }
+  .cfg-bool input { width: auto; }
+  .cfg-color { display: flex; gap: 6px; align-items: center; }
+  .cfg-color input[type=color] { width: 38px; height: 34px; padding: 2px; flex: none; }
+  .cfg-leaf textarea { min-height: 62px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">🎬</div>
+  <h1>QuantCast · 视频生成控制台</h1>
+  <div class="spacer"></div>
+  <button class="ghost-btn" id="refreshBtn">↻ 刷新</button>
+</header>
+
+<div class="layout">
+  <aside class="card">
+    <h2>新建任务</h2>
+    <form id="submitForm">
+      <label>内容 Profile</label>
+      <select id="profile"></select>
+
+      <label>输入方式</label>
+      <div class="radio-group" id="modeGroup">
+        <label class="active"><input type="radio" name="mode" value="text" checked>粘贴文本</label>
+        <label><input type="radio" name="mode" value="sample">选择示例</label>
+        <label><input type="radio" name="mode" value="file">上传文件</label>
+      </div>
+
+      <div id="textBlock">
+        <label>文章内容（Markdown）或商品卡（JSON）</label>
+        <textarea id="inputText" placeholder="粘贴 Markdown 文章或商品卡 JSON……"></textarea>
+      </div>
+      <div id="sampleBlock" hidden>
+        <label>示例文章 / 商品卡</label>
+        <select id="sample"></select>
+      </div>
+      <div id="fileBlock" hidden>
+        <label>上传文件（.md / .json / .txt）</label>
+        <input type="text" id="fileHint" placeholder="点击选择文件，自动读取内容" readonly style="cursor:pointer">
+      </div>
+      <input type="file" id="fileInput" accept=".md,.json,.txt,.markdown" hidden>
+
+      <label>渲染器</label>
+      <select id="renderer">
+        <option value="ffmpeg_card">ffmpeg_card（纯 Python，默认）</option>
+        <option value="remotion">remotion（动态画面，需 Node）</option>
+      </select>
+
+      <button class="ghost-btn" type="button" id="openCfgBtn" style="width:100%;margin-top:16px;padding:10px">
+        ⚙ 高级配置 <span class="dot" id="cfgDot" hidden>0</span>
+      </button>
+      <div class="hint">可覆盖 LLM / 配音 / 画面 / 字幕 / BGM / 素材 / 质检 / 风格等全部配置项</div>
+
+      <button class="btn" type="submit" id="submitBtn">开始生成</button>
+    </form>
+  </aside>
+
+  <main class="main">
+    <section class="card">
+      <h2>任务与历史产物 <span class="count" id="listCount"></span></h2>
+      <div class="chips" id="filterChips">
+        <div class="chip active" data-filter="all">全部</div>
+        <div class="chip" data-filter="running">进行中</div>
+        <div class="chip" data-filter="success">已完成</div>
+        <div class="chip" data-filter="failed">失败</div>
+      </div>
+      <ul id="taskList"><li class="empty">加载中…</li></ul>
+      <details class="cfg-sec" id="batchDetails" style="margin-top:14px">
+        <summary>批量生产报告</summary>
+        <div class="cfg-sec-body" style="display:block" id="batchBody"><div class="empty">点击加载</div></div>
+      </details>
+    </section>
+
+    <section class="card">
+      <div id="placeholder" class="empty">从左侧提交任务，或点击左侧列表中的任务查看详情</div>
+      <div id="detail" hidden>
+        <div class="detail-head">
+          <span class="tid" id="dTid"></span>
+          <span id="dBadge"></span>
+          <span class="meta" id="dProfile"></span>
+          <span class="meta" id="dTime"></span>
+          <div class="spacer" style="margin-left:auto"></div>
+          <button class="ghost-btn" id="copyIdBtn">复制 ID</button>
+          <a class="ghost-btn" id="downloadBtn" download style="display:none">下载成片</a>
+        </div>
+        <div class="stages" id="dStages"></div>
+        <div id="dError"></div>
+        <div class="video-wrap" id="dVideoWrap" hidden>
+          <video id="dVideo" controls playsinline preload="metadata"></video>
+        </div>
+        <div class="row" id="dCoverWrap" hidden style="margin:10px 0">
+          <img class="cover-img" id="dCover" alt="封面">
+          <a class="link" id="dCoverLink" target="_blank">查看原图</a>
+        </div>
+        <div class="row" id="dResume" hidden>
+          <label style="margin:0">断点续跑</label>
+          <select id="resumeStage" style="width:auto"></select>
+          <button class="btn btn-sm" id="resumeBtn">开始续跑</button>
+        </div>
+        <div class="tabs">
+          <button class="active" data-tab="storyboard">分镜</button>
+          <button data-tab="qc">QC 报告</button>
+          <button data-tab="publish">发布信息</button>
+          <button data-tab="files">中间产物</button>
+        </div>
+        <div id="tabContent"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ---------------- 配置覆盖模态框 ---------------- -->
+<div class="modal-mask" id="cfgModal" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <h3>⚙ 任务配置覆盖</h3>
+      <span class="meta" id="cfgChanged" style="font-size:12px;color:var(--muted)">未修改</span>
+      <div class="spacer" style="margin-left:auto"></div>
+      <button class="ghost-btn" id="cfgResetBtn">重置</button>
+      <button class="ghost-btn" id="cfgCloseBtn">✕ 关闭</button>
+    </div>
+    <div class="modal-body" id="cfgBody"><div class="empty">加载中…</div></div>
+    <div class="modal-foot">
+      <span class="hint">覆盖仅对本次任务生效，不修改 configs/ 文件；留空表示沿用默认值。密钥类字段已脱敏，填写后才会提交。</span>
+      <button class="btn btn-sm" id="cfgDoneBtn">完成</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const STAGES = ["s1_parse","s2_storyboard","s3_assets","s5_tts","s6_compose","s7_qc","s8_publish"];
+const STAGE_LABEL = {"s1_parse":"解析","s2_storyboard":"分镜","s3_assets":"素材","s5_tts":"配音",
+                     "s6_compose":"合成","s7_qc":"质检","s8_publish":"发布"};
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i;
+const VIDEO_EXT = /\.(mp4|webm|mov)$/i;
+const AUDIO_EXT = /\.(mp3|wav|m4a|aac)$/i;
+
+/* ---------------- 配置树渲染规则 ---------------- */
+const EXCLUDE_PATHS = new Set(["paths", "profile_data.profile", "video.renderer"]);
+const SELECT_OPTIONS = {
+  "llm.provider": ["auto", "mock", "openai_compatible"],
+  "tts.provider": ["edge_tts"],
+  "image.provider": ["mock", "comfyui", "dashscope"],
+  "avatar.provider": ["mock", "heygen"],
+};
+const SECTION_LABELS = {
+  llm: "LLM 大模型", tts: "配音 TTS", image: "图像生成", avatar: "数字人",
+  bgm: "背景音乐 BGM", video: "视频参数", subtitle: "字幕样式", qc: "质检规则 QC",
+  profile_data: "Profile 内容设置", style_data: "视觉风格 Style", paths: "路径",
+};
+const FIELD_LABELS = {
+  profile: "Profile 名称", parser: "解析器", prompt_pack: "Prompt 包", style: "视觉风格",
+  voice: "音色", rate: "语速", provider: "Provider", base_url: "接口地址 Base URL",
+  api_key: "API Key", model: "模型", timeout: "超时(秒)", fps: "帧率 FPS", crf: "画质 CRF",
+  width: "宽度", height: "高度", max_duration_sec: "时长上限(秒)", fade_duration: "淡入淡出(秒)",
+  path: "文件路径", volume: "音量", font_size: "字号", outline: "描边", shadow: "阴影",
+  margin_v: "底部边距", max_chars_per_line: "每行最多字数", sensitive_words: "敏感词表",
+  require_disclaimer: "必须包含风险提示", disclaimer_text: "风险提示文案",
+  price_consistency: "价格一致性校验", cover_illustration: "AI 配图封面",
+  avatar_talking: "数字人开场", max_narration_chars: "口播字数上限", hook_hint: "钩子提示",
+  scene_types: "允许的镜头类型", qc_rules: "质检规则", voices: "音色映射", script: "脚本参数",
+  colors: "配色", fonts: "字体", layout: "版式", logo_text: "Logo 文字",
+  comfyui_url: "ComfyUI 地址", workflow_path: "工作流 JSON", output_node: "输出节点",
+  dashscope_api_key: "DashScope Key", heygen_api_key: "HeyGen Key", avatar_id: "数字人 ID",
+  voice_id: "数字人音色", name: "名称", narrator: "叙述者",
+};
+
+let selectedTaskId = null;
+let pollTimer = null, listTimer = null;
+let fileText = null;
+let currentFilter = "all";
+let cachedRuns = [];
+let cfgOriginal = {};      // /config 返回的（已脱敏）原始配置
+let cfgSecrets = new Set();
+let cfgProfile = null;
+
+/* ---------------- 基础工具 ---------------- */
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove("show"), 2800);
+}
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function fmtSize(b) {
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1048576).toFixed(1) + " MB";
+}
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail || detail; } catch (e) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+function getPath(o, p) { return p.split(".").reduce((a, k) => (a == null ? a : a[k]), o); }
+function setPath(o, p, v) {
+  const ks = p.split("."); let cur = o;
+  for (let i = 0; i < ks.length - 1; i++) { cur[ks[i]] = cur[ks[i]] || {}; cur = cur[ks[i]]; }
+  cur[ks[ks.length - 1]] = v;
+}
+function keyLabel(key) { return FIELD_LABELS[key] || key; }
+function isPlainObject(v) { return v && typeof v === "object" && !Array.isArray(v); }
+function fmtVal(v) {
+  if (v === "" || v == null) return "（空）";
+  if (Array.isArray(v)) return v.join(" / ");
+  return String(v);
+}
+const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function isColorField(path, value) {
+  return HEX_RE.test(String(value ?? "")) || /(^|\.)(color|colors|bg|background)$/.test(path);
+}
+
+/* ---------------- 元信息 ---------------- */
+async function loadMeta() {
+  const [profiles, samples] = await Promise.all([api("/profiles"), api("/samples")]);
+  document.getElementById("profile").innerHTML =
+    profiles.profiles.map(p => `<option value="${p}">${p}</option>`).join("");
+  document.getElementById("sample").innerHTML = samples.samples.length
+    ? samples.samples.map(s => `<option value="${s.path}">${s.name}</option>`).join("")
+    : `<option value="">（暂无示例）</option>`;
+}
+
+async function loadConfigEditor(profile) {
+  cfgProfile = profile;
+  const data = await api(`/config?profile=${encodeURIComponent(profile)}`);
+  cfgOriginal = data.config || {};
+  cfgSecrets = new Set(data.secrets || []);
+  renderConfigEditor();
+  // 渲染器默认值同步
+  const def = getPath(cfgOriginal, "video.renderer");
+  const r = document.getElementById("renderer");
+  if (def && [...r.options].some(o => o.value === def)) r.value = def;
+}
+
+/* ---------------- 配置树渲染 ---------------- */
+function renderConfigEditor() {
+  const body = document.getElementById("cfgBody");
+  const sections = Object.entries(cfgOriginal)
+    .map(([k, v]) => renderCfgNode(k, v, k, 0))
+    .filter(s => s.trim())
+    .join("");
+  body.innerHTML = sections || `<div class="empty">该 Profile 无可覆盖配置</div>`;
+  body.querySelectorAll("input, select, textarea").forEach(el => {
+    el.addEventListener("input", refreshCfgMarks);
+    el.addEventListener("change", refreshCfgMarks);
+  });
+  refreshCfgMarks();
+}
+
+function renderCfgNode(key, value, path, depth) {
+  if (EXCLUDE_PATHS.has(path)) return "";
+  const label = depth === 0 ? (SECTION_LABELS[path] || keyLabel(key)) : keyLabel(key);
+  if (isPlainObject(value)) {
+    const children = Object.entries(value)
+      .map(([k, v]) => renderCfgNode(k, v, `${path}.${k}`, depth + 1))
+      .join("");
+    if (!children.trim()) return "";
+    const open = depth === 0 ? "open" : "";
+    return `<details class="cfg-sec" ${open}>
+      <summary>${escapeHtml(label)}</summary>
+      <div class="cfg-sec-body">${children}</div></details>`;
+  }
+  return renderCfgLeaf(key, value, path);
+}
+
+function renderCfgLeaf(key, value, path) {
+  const id = "cfg_" + path.replace(/\./g, "__");
+  const secret = cfgSecrets.has(path);
+  const label = keyLabel(key);
+  const hint = secret ? "已配置，留空表示不修改"
+    : (value === "" || value == null ? "留空" : "默认：" + fmtVal(value));
+  let cls = "cfg-leaf";
+
+  if (SELECT_OPTIONS[path]) {
+    const opts = SELECT_OPTIONS[path].map(o =>
+      `<option value="${o}" ${o === value ? "selected" : ""}>${o}${o === value ? "（默认）" : ""}</option>`).join("");
+    return `<div class="${cls}"><label>${escapeHtml(label)}</label>
+      <select id="${id}" data-path="${path}"><option value="" ${value == null ? "selected" : ""}>默认（${escapeHtml(fmtVal(value))}）</option>${opts}</select></div>`;
+  }
+  if (typeof value === "boolean") {
+    return `<div class="${cls} cfg-bool"><label>
+      <input type="checkbox" id="${id}" data-path="${path}" ${value ? "checked" : ""}>
+      <span>${escapeHtml(label)}</span></label>
+      <div class="hint">默认：${value ? "开启" : "关闭"}</div></div>`;
+  }
+  if (typeof value === "number") {
+    return `<div class="${cls}"><label>${escapeHtml(label)}</label>
+      <input type="number" step="any" id="${id}" data-path="${path}" value="${value}"
+             title="${escapeHtml(hint)}"></div>`;
+  }
+  if (Array.isArray(value)) {
+    return `<div class="${cls} full"><label>${escapeHtml(label)}（每行一项）</label>
+      <textarea id="${id}" data-path="${path}" rows="3">${escapeHtml((value || []).join("\n"))}</textarea></div>`;
+  }
+  if (isColorField(path, value)) {
+    return `<div class="${cls}"><label>${escapeHtml(label)}</label>
+      <div class="cfg-color">
+        <input type="color" id="${id}__picker" value="${escapeHtml(HEX_RE.test(String(value)) ? value : "#000000")}">
+        <input type="text" id="${id}" data-path="${path}" value="${escapeHtml(value ?? "")}"
+               data-picker="${id}__picker" placeholder="${escapeHtml(hint)}"></div></div>`;
+  }
+  if (secret) {
+    return `<div class="${cls}"><label>${escapeHtml(label)}</label>
+      <input type="password" id="${id}" data-path="${path}" placeholder="${escapeHtml(hint)}"
+             autocomplete="new-password"></div>`;
+  }
+  const full = String(value ?? "").length > 40 || /text|hint|prompt|url|path/i.test(key);
+  return `<div class="${cls}${full ? " full" : ""}"><label>${escapeHtml(label)}</label>
+    <input type="text" id="${id}" data-path="${path}" value="${escapeHtml(value ?? "")}"
+           placeholder="${escapeHtml(hint)}"></div>`;
+}
+
+/* ---------------- 配置收集 ---------------- */
+function collectCfg() {
+  const over = {};
+  document.querySelectorAll("#cfgBody [data-path]").forEach(el => {
+    const path = el.dataset.path;
+    let v;
+    if (el.type === "checkbox") v = el.checked;
+    else if (el.tagName === "TEXTAREA") {
+      v = el.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    } else if (el.type === "number") {
+      if (String(el.value).trim() === "") return;
+      v = Number(el.value);
+      if (!Number.isFinite(v)) return;
+    } else v = el.value;
+    const orig = getPath(cfgOriginal, path);
+    if (JSON.stringify(v) === JSON.stringify(orig)) return;
+    if (!Array.isArray(v) && v === "" && (orig === "" || orig == null)) return;
+    setPath(over, path, v);
+  });
+  return over;
+}
+function countLeaves(o) {
+  let n = 0;
+  for (const v of Object.values(o)) n += (isPlainObject(v) ? countLeaves(v) : 1);
+  return n;
+}
+function refreshCfgMarks() {
+  const over = collectCfg();
+  document.querySelectorAll("#cfgBody [data-path]").forEach(el => {
+    const leaf = el.closest(".cfg-leaf");
+    if (leaf) leaf.classList.toggle("cfg-changed", getPath(over, el.dataset.path) !== undefined);
+  });
+  const n = countLeaves(over);
+  document.getElementById("cfgChanged").textContent = n ? `已修改 ${n} 项` : "未修改";
+  const dot = document.getElementById("cfgDot");
+  dot.hidden = !n; dot.textContent = n;
+}
+function resetCfg() { renderConfigEditor(); toast("已恢复默认配置"); }
+
+/* ---------------- 列表 ---------------- */
+async function loadRuns() {
+  const { runs } = await api("/runs");
+  cachedRuns = runs;
+  renderList();
+}
+function renderList() {
+  const list = document.getElementById("taskList");
+  const runs = cachedRuns.filter(r => currentFilter === "all" || r.status === currentFilter);
+  document.getElementById("listCount").textContent = `共 ${cachedRuns.length} 个任务`;
+  if (!runs.length) {
+    list.innerHTML = `<li class="empty">${currentFilter === "all" ? "暂无任务" : "无匹配任务"}</li>`;
+    return;
+  }
+  list.innerHTML = runs.map(r => {
+    const done = Object.values(r.stages || {}).filter(v => v === "done").length;
+    const prog = Object.keys(r.stages || {}).length ? `${done}/${STAGES.length} 阶段` : "";
+    return `<li data-id="${r.task_id}" class="${r.task_id === selectedTaskId ? "selected" : ""}">
+      <div class="tid">${escapeHtml(r.task_id)}</div>
+      <div class="meta"><span>${escapeHtml(r.profile || "-")}</span>${badge(r.status)}
+        <span style="margin-left:auto">${escapeHtml(prog)}</span></div>
+      <div class="meta" style="margin-top:3px">${escapeHtml(r.updated_at || r.created_at || "")}</div>
+    </li>`;
+  }).join("");
+  list.querySelectorAll("li[data-id]").forEach(li =>
+    li.addEventListener("click", () => selectTask(li.dataset.id)));
+}
+function badge(status) {
+  const map = { success: "✅ 完成", failed: "❌ 失败", running: "🔄 生成中",
+                queued: "⏳ 排队中", unknown: "· 未完成" };
+  return `<span class="badge ${status}">${map[status] || status}</span>`;
+}
+
+/* ---------------- 详情 ---------------- */
+async function selectTask(id) {
+  selectedTaskId = id;
+  document.getElementById("placeholder").hidden = true;
+  document.getElementById("detail").hidden = false;
+  document.querySelectorAll("#taskList li").forEach(li =>
+    li.classList.toggle("selected", li.dataset.id === id));
+  await loadDetail();
+  restartPolling();
+}
+async function loadDetail() {
+  if (!selectedTaskId) return;
+  const t = await api(`/runs/${selectedTaskId}`);
+  document.getElementById("dTid").textContent = t.task_id;
+  document.getElementById("dBadge").innerHTML = badge(t.status);
+  document.getElementById("dProfile").textContent = "Profile：" + (t.profile || "-");
+  document.getElementById("dTime").textContent = t.updated_at || t.created_at || "";
+
+  renderStages(t.stages || {});
+  document.getElementById("dError").innerHTML =
+    t.error ? `<div class="error-box">${escapeHtml(t.error)}</div>` : "";
+
+  document.getElementById("dVideoWrap").hidden = !t.has_video;
+  if (t.has_video) {
+    document.getElementById("dVideo").src = `/tasks/${t.task_id}/video?t=${Date.now()}`;
+    const dl = document.getElementById("downloadBtn");
+    dl.href = `/tasks/${t.task_id}/video`; dl.style.display = "";
+  } else {
+    document.getElementById("downloadBtn").style.display = "none";
+  }
+
+  document.getElementById("dCoverWrap").hidden = !t.has_cover;
+  if (t.has_cover) {
+    const url = `/tasks/${t.task_id}/cover?t=${Date.now()}`;
+    document.getElementById("dCover").src = url;
+    document.getElementById("dCoverLink").href = url;
+  }
+
+  const resumeRow = document.getElementById("dResume");
+  const canResume = t.status === "failed";
+  resumeRow.hidden = !canResume;
+  if (canResume && !document.getElementById("resumeStage").dataset.filled) {
+    document.getElementById("resumeStage").innerHTML = STAGES.map((s, i) =>
+      `<option value="${s}" ${i === 0 ? "selected" : ""}>从「${STAGE_LABEL[s]}」续跑</option>`).join("");
+    document.getElementById("resumeStage").dataset.filled = "1";
+  }
+
+  await loadActiveTab();
+  if (t.status === "running" || t.status === "queued") restartPolling();
+  else stopPolling();
+}
+function renderStages(stages) {
+  document.getElementById("dStages").innerHTML = STAGES.map(s => {
+    const st = stages[s] || "pending";
+    const cls = st === "done" ? "done" : st === "failed" ? "failed" : "";
+    const icon = st === "done" ? "✓" : st === "failed" ? "✕" : "·";
+    return `<div class="stage ${cls}">${icon} ${STAGE_LABEL[s]}</div>`;
+  }).join("");
+}
+async function loadActiveTab() {
+  const active = document.querySelector(".tabs button.active")?.dataset.tab || "storyboard";
+  const box = document.getElementById("tabContent");
+  try {
+    if (active === "storyboard") box.innerHTML = await renderStoryboard();
+    else if (active === "qc") box.innerHTML = await renderQc();
+    else if (active === "publish") box.innerHTML = await renderPublish();
+    else box.innerHTML = await renderFiles();
+  } catch (e) {
+    box.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
+  }
+}
+async function renderStoryboard() {
+  const sb = await api(`/tasks/${selectedTaskId}/storyboard`);
+  const scenes = (sb.scenes || []).map(s => {
+    const time = s.start != null ? ` · ${s.start.toFixed(1)}s–${s.end.toFixed(1)}s` : "";
+    const media = s.card_url ? `<img loading="lazy" src="${s.card_url}" alt="镜头卡片">`
+      : s.image_url ? `<img loading="lazy" src="${s.image_url}" alt="素材图">`
+      : s.avatar_url ? `<video controls preload="metadata" src="${s.avatar_url}"></video>` : "";
+    const extra = [];
+    if (s.visual?.price) extra.push(`价格 ${escapeHtml(s.visual.price)}`);
+    if (s.visual?.language) extra.push(`语言 ${escapeHtml(s.visual.language)}`);
+    if (s.audio_duration) extra.push(`音频 ${s.audio_duration.toFixed(1)}s`);
+    return `<div class="scene">
+      <div class="head">镜头 ${s.id} · ${s.type}${time}${extra.length ? " · " + extra.join(" · ") : ""}</div>
+      <div class="narration">${escapeHtml(s.narration || "（无口播）")}</div>
+      ${media}</div>`;
+  }).join("");
+  return `<div class="kv"><b>标题</b>${escapeHtml(sb.title || "")}</div>
+          <div class="kv"><b>话题</b>${(sb.hashtags || []).map(h => "#" + escapeHtml(h)).join(" ")}</div>
+          ${scenes || "<div class='empty'>暂无分镜</div>"}`;
+}
+async function renderQc() {
+  const qc = await api(`/tasks/${selectedTaskId}/qc`);
+  const checks = (qc.checks || []).map(c =>
+    `<div class="check">${c.ok ? "✅" : "❌"} <b>${escapeHtml(c.name)}</b> ${escapeHtml(c.detail || "")}</div>`).join("");
+  return `<div class="kv"><b>总体结论</b>${qc.pass ? "✅ 通过" : "❌ 未通过"}</div>${checks}`;
+}
+async function renderPublish() {
+  const p = await api(`/tasks/${selectedTaskId}/publish`);
+  return `<div class="kv"><b>标题</b>${escapeHtml(p.title || "")}</div>
+          <div class="kv"><b>话题</b>${(p.hashtags || []).map(h => "#" + escapeHtml(h)).join(" ")}</div>
+          <div class="kv"><b>发布级别</b>${escapeHtml(p.publish_level || "")}</div>
+          <div class="kv"><b>AIGC 声明</b>${p.aigc_declaration ? "已标注" : "未标注"}</div>
+          <div class="kv"><b>生成时间</b>${escapeHtml(p.generated_at || "")}</div>`;
+}
+async function renderFiles() {
+  const run = await api(`/runs/${selectedTaskId}`);
+  const files = run.files || [];
+  if (!files.length) return `<div class="empty">该任务目录下没有文件</div>`;
+  return `<div class="hint" style="margin-bottom:10px">任务目录：data/runs/${escapeHtml(selectedTaskId)}/　共 ${files.length} 个文件</div>
+    <div class="files">${files.map(f => {
+      const url = `/runs/${selectedTaskId}/file?name=${encodeURIComponent(f.name)}`;
+      if (IMAGE_EXT.test(f.name)) {
+        return `<div class="file"><a href="${url}" target="_blank"><img loading="lazy" src="${url}" alt=""></a>
+          <div class="fname">${escapeHtml(f.name)}<br>${fmtSize(f.size)}</div></div>`;
+      }
+      if (VIDEO_EXT.test(f.name)) {
+        return `<div class="file"><video controls preload="metadata" src="${url}"></video>
+          <div class="fname">${escapeHtml(f.name)}<br>${fmtSize(f.size)}</div></div>`;
+      }
+      if (AUDIO_EXT.test(f.name)) {
+        return `<div class="file"><audio controls preload="none" src="${url}" style="width:100%"></audio>
+          <div class="fname">${escapeHtml(f.name)}<br>${fmtSize(f.size)}</div></div>`;
+      }
+      return `<div class="file"><div style="font-size:22px;margin-bottom:4px">📄</div>
+        <div class="fname"><a href="${url}" target="_blank">${escapeHtml(f.name)}</a><br>${fmtSize(f.size)}</div></div>`;
+    }).join("")}</div>`;
+}
+async function renderBatches() {
+  const { batches } = await api("/batches");
+  if (!batches.length) return `<div class="empty">暂无批量生产报告</div>`;
+  return batches.map(b => {
+    const ok = (b.results || []).filter(r => r.status === "success").length;
+    return `<div class="batch">
+      <div class="bhead">${escapeHtml(b.batch_id)} · ${escapeHtml(b.profile)} · ${ok}/${b.total} 成功</div>
+      ${(b.results || []).map(r => `<div class="kv">${r.status === "success" ? "✅" : "❌"}
+        <a class="link" onclick="selectTask('${escapeHtml(r.task_id || "")}')">${escapeHtml(r.task_id || "-")}</a>
+        <span style="color:var(--muted)">${escapeHtml(r.input || "")}</span>
+        ${r.error ? `<div style="color:var(--red);font-size:11px">${escapeHtml(r.error)}</div>` : ""}</div>`).join("")}
+    </div>`;
+  }).join("");
+}
+
+/* ---------------- 提交 / 续跑 ---------------- */
+async function handleSubmit(e) {
+  e.preventDefault();
+  const mode = document.querySelector('input[name="mode"]:checked').value;
+  const payload = {
+    profile: document.getElementById("profile").value,
+    renderer: document.getElementById("renderer").value,
+  };
+  const over = collectCfg();
+  if (countLeaves(over)) payload.overrides = over;
+  if (mode === "text") {
+    const text = document.getElementById("inputText").value.trim();
+    if (!text) return toast("请先粘贴文章内容");
+    payload.input_text = text;
+  } else if (mode === "sample") {
+    const path = document.getElementById("sample").value;
+    if (!path) return toast("暂无可用示例");
+    payload.input_path = path;
+  } else {
+    if (!fileText) return toast("请先选择文件");
+    payload.input_text = fileText;
+  }
+  const btn = document.getElementById("submitBtn");
+  btn.disabled = true; btn.textContent = "提交中…";
+  try {
+    const r = await api("/videos", { method: "POST", body: JSON.stringify(payload) });
+    toast(`任务已提交：${r.task_id}`);
+    document.getElementById("inputText").value = "";
+    fileText = null; document.getElementById("fileHint").value = "";
+    document.getElementById("fileInput").value = "";
+    await loadRuns();
+    await selectTask(r.task_id);
+  } catch (err) {
+    toast("提交失败：" + err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "开始生成";
+  }
+}
+async function resumeTask() {
+  const fromStage = document.getElementById("resumeStage").value;
+  const btn = document.getElementById("resumeBtn");
+  btn.disabled = true;
+  try {
+    await api(`/tasks/${selectedTaskId}/resume`, {
+      method: "POST", body: JSON.stringify({ from_stage: fromStage }),
+    });
+    toast("已开始续跑");
+    restartPolling();
+    setTimeout(() => { loadDetail(); loadRuns(); }, 400);
+  } catch (err) {
+    toast("续跑失败：" + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* ---------------- 轮询 ---------------- */
+function restartPolling() {
+  stopPolling();
+  pollTimer = setInterval(async () => {
+    try {
+      const t = await api(`/runs/${selectedTaskId}`);
+      if (t.status !== "running" && t.status !== "queued") { stopPolling(); await loadRuns(); }
+      await loadDetail();
+    } catch (e) { stopPolling(); }
+  }, 2000);
+}
+function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+function startListPolling() {
+  stopListPolling();
+  listTimer = setInterval(() => { loadRuns().catch(() => {}); }, 5000);
+}
+function stopListPolling() { if (listTimer) { clearInterval(listTimer); listTimer = null; } }
+
+/* ---------------- 事件绑定 ---------------- */
+document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener("change", () => {
+  document.querySelectorAll(".radio-group label").forEach(l => l.classList.remove("active"));
+  r.closest("label").classList.add("active");
+  document.getElementById("textBlock").hidden = r.value !== "text";
+  document.getElementById("sampleBlock").hidden = r.value !== "sample";
+  document.getElementById("fileBlock").hidden = r.value !== "file";
+}));
+document.getElementById("fileHint").addEventListener("click", () =>
+  document.getElementById("fileInput").click());
+document.getElementById("fileInput").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  if (!f) { fileText = null; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    fileText = reader.result;
+    document.getElementById("fileHint").value = `已读取：${f.name}（${fmtSize(f.size)}）`;
+    toast("已读取文件：" + f.name);
+  };
+  reader.onerror = () => toast("文件读取失败");
+  reader.readAsText(f, "utf-8");
+});
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  loadActiveTab();
+}));
+document.getElementById("filterChips").addEventListener("click", (e) => {
+  const chip = e.target.closest(".chip");
+  if (!chip) return;
+  document.querySelectorAll(".chip").forEach(c => c.classList.remove("active"));
+  chip.classList.add("active");
+  currentFilter = chip.dataset.filter;
+  renderList();
+});
+document.getElementById("profile").addEventListener("change", (e) => {
+  loadConfigEditor(e.target.value).catch(err => toast("配置加载失败：" + err.message));
+});
+document.getElementById("openCfgBtn").addEventListener("click", () => {
+  document.getElementById("cfgModal").hidden = false;
+});
+document.getElementById("cfgCloseBtn").addEventListener("click", () => {
+  document.getElementById("cfgModal").hidden = true;
+});
+document.getElementById("cfgDoneBtn").addEventListener("click", () => {
+  document.getElementById("cfgModal").hidden = true;
+});
+document.getElementById("cfgResetBtn").addEventListener("click", resetCfg);
+document.getElementById("cfgModal").addEventListener("click", (e) => {
+  if (e.target.id === "cfgModal") e.target.hidden = true;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !document.getElementById("cfgModal").hidden) {
+    document.getElementById("cfgModal").hidden = true;
+  }
+});
+// 颜色选择器与文本框联动
+document.getElementById("cfgBody").addEventListener("input", (e) => {
+  if (e.target.type === "color") {
+    const txt = document.getElementById(e.target.id.replace("__picker", ""));
+    if (txt) txt.value = e.target.value;
+  }
+  if (e.target.dataset.picker) {
+    const picker = document.getElementById(e.target.dataset.picker);
+    if (picker && HEX_RE.test(e.target.value.trim())) picker.value = e.target.value.trim();
+  }
+});
+document.getElementById("submitForm").addEventListener("submit", handleSubmit);
+document.getElementById("resumeBtn").addEventListener("click", resumeTask);
+document.getElementById("refreshBtn").addEventListener("click", async () => {
+  await Promise.all([loadRuns(), selectedTaskId ? loadDetail() : Promise.resolve()]);
+  toast("已刷新");
+});
+document.getElementById("copyIdBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText(selectedTaskId || "").then(
+    () => toast("已复制任务 ID"), () => toast("复制失败"));
+});
+document.getElementById("batchDetails").addEventListener("toggle", async (e) => {
+  if (e.target.open) {
+    document.getElementById("batchBody").innerHTML = `<div class="empty">加载中…</div>`;
+    try { document.getElementById("batchBody").innerHTML = await renderBatches(); }
+    catch (err) { document.getElementById("batchBody").innerHTML = `<div class="empty">加载失败</div>`; }
+  }
+});
+
+/* ---------------- 初始化 ---------------- */
+(async function init() {
+  try {
+    await loadMeta();
+    await loadConfigEditor(document.getElementById("profile").value);
+    await loadRuns();
+    startListPolling();
+  } catch (e) {
+    document.getElementById("taskList").innerHTML =
+      `<li class="empty">加载失败：${escapeHtml(e.message)}</li>`;
+  }
+})();
+</script>
+</body>
+</html>

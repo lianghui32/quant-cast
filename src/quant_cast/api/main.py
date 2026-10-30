@@ -1,0 +1,607 @@
+"""FastAPI REST API + 前端可视化界面入口。
+
+提供：
+- POST /videos                提交任务（粘贴文本 / 文件路径 / 渲染器 / 任意配置覆盖）
+- POST /tasks/{id}/resume     断点续跑
+- GET  /tasks                 任务列表
+- GET  /tasks/{id}            任务状态（含阶段进度、产物可用性）
+- GET  /runs                  历史产物列表（含 CLI 直接产出的任务，可浏览检查）
+- GET  /runs/{id}             历史产物详情
+- GET  /runs/{id}/file        读取 / 下载任务目录内的中间产物
+- GET  /batches               批量生产报告
+- GET  /tasks/{id}/video      成片 MP4
+- GET  /tasks/{id}/cover      封面 PNG
+- GET  /tasks/{id}/storyboard /qc /publish  中间产物 JSON
+- GET  /profiles /samples     Profile / 示例输入
+- GET  /config /defaults      完整配置树（前端表单渲染）/ 关键默认值
+- GET  /                      前端可视化界面（static/index.html）
+
+启动：uv run uvicorn quant_cast.api.main:app --port 8000
+"""
+from __future__ import annotations
+
+import copy
+import json
+import mimetypes
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from ..core.config import PROJECT_ROOT, AppConfig, load_config
+from ..core.pipeline import STAGE_ORDER, Pipeline
+from ..core.schemas import TaskState
+from ..stages import REGISTRY
+
+app = FastAPI(title="QuantCast API", version="0.3.0")
+
+# 前端即使从其他来源打开也允许调用（生产可收紧为具体域名）
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 任务表：内存 + 磁盘 JSON 持久化（零外部依赖，重启不丢状态；生产可换 Redis 队列）
+TASKS: dict[str, dict] = {}
+_LOCK = threading.RLock()
+_TASKS_FILE = PROJECT_ROOT / "data" / "api_tasks.json"
+
+_STATIC_DIR = Path(__file__).parent / "static"
+
+# 常用 edge-tts 中文音色（供前端下拉提示；实际以 tts.voice 配置为准）
+_TTS_VOICES = [
+    "zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural", "zh-CN-YunjianNeural",
+    "zh-CN-YunxiNeural", "zh-CN-YunxiaNeural", "zh-CN-YunyangNeural",
+    "zh-CN-liaoning-XiaobeiNeural", "zh-CN-shaanxi-XiaoniNeural",
+    "zh-HK-HiuGaaiNeural", "zh-HK-HiuMaanNeural", "zh-TW-HsiaoChenNeural",
+    "zh-TW-HsiaoYuNeural",
+]
+
+_IMAGE_PROVIDERS = ["mock", "comfyui", "dashscope"]
+_AVATAR_PROVIDERS = ["mock", "heygen"]
+
+
+# ---------------- 路径工具 ----------------
+
+def _runs_dir(task_id: str) -> Path:
+    return PROJECT_ROOT / "data" / "runs" / task_id
+
+
+def _output_dir(task_id: str) -> Path:
+    return PROJECT_ROOT / "data" / "output" / task_id
+
+
+def _new_task_id() -> str:
+    return time.strftime("%Y%m%d_%H%M%S")
+
+
+def _rel_to(base: Path, p: str) -> str | None:
+    """若绝对路径 p 位于 base 内，返回其相对路径（posix 风格）；否则 None。"""
+    try:
+        return Path(p).resolve().relative_to(base.resolve()).as_posix()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ---------------- 任务表持久化 ----------------
+
+def _persist_locked() -> None:
+    _TASKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _TASKS_FILE.write_text(
+        json.dumps(TASKS, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_tasks() -> None:
+    if _TASKS_FILE.exists():
+        try:
+            TASKS.update(json.loads(_TASKS_FILE.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001 - 文件损坏不阻断服务启动
+            pass
+
+
+def _create_task(task_id: str, data: dict) -> None:
+    with _LOCK:
+        TASKS[task_id] = data
+        _persist_locked()
+
+
+def _update_task(task_id: str, **updates) -> None:
+    with _LOCK:
+        TASKS[task_id].update(updates)
+        _persist_locked()
+
+
+def _get_task(task_id: str) -> dict | None:
+    with _LOCK:
+        return dict(TASKS[task_id]) if task_id in TASKS else None
+
+
+def _snapshot_tasks() -> list[dict]:
+    with _LOCK:
+        return [dict(t) for t in TASKS.values()]
+
+
+_load_tasks()
+
+
+# ---------------- 请求模型 ----------------
+
+class SubmitRequest(BaseModel):
+    input_path: str | None = None       # 输入文件路径（相对项目根或绝对）
+    input_text: str | None = None       # 直接粘贴的文章 / 商品卡内容
+    profile: str = "quant_sci"
+    task_id: str | None = None
+    from_stage: str | None = None       # 从指定阶段开始，如 s6_compose
+    renderer: str | None = None         # 便捷字段，等价于 overrides["video"]["renderer"]
+    overrides: dict | None = None       # 任意配置覆盖（见 GET /config），深合并进本次任务配置
+
+
+class ResumeRequest(BaseModel):
+    from_stage: str | None = None
+    renderer: str | None = None
+    overrides: dict | None = None
+
+
+# ---------------- 配置覆盖 ----------------
+
+_SECRET_HINTS = ("key", "token", "secret", "password", "passwd")
+
+
+def _is_secret(path: str) -> bool:
+    last = path.rsplit(".", 1)[-1].lower()
+    return any(h in last for h in _SECRET_HINTS)
+
+
+def _coerce(value, default):
+    """按默认值类型强转前端提交的覆盖值，避免字符串数值污染配置。"""
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.strip().lower() in ("1", "true", "yes", "on")
+        return bool(value)
+    if isinstance(default, int):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return value
+    if isinstance(default, float):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return value
+    if isinstance(default, list):
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            return [x.strip() for x in value.splitlines() if x.strip()]
+        return [value]
+    return value
+
+
+def _merge_node(target: dict, over: dict, default: dict, prefix: str = "") -> None:
+    for k, v in over.items():
+        d = default.get(k) if isinstance(default, dict) else None
+        if isinstance(v, dict) and isinstance(target.get(k), dict):
+            _merge_node(target[k], v, d if isinstance(d, dict) else {},
+                        f"{prefix}{k}.")
+        else:
+            target[k] = _coerce(v, d)
+
+
+def _apply_overrides(config: AppConfig, overrides: dict | None) -> None:
+    """把前端配置覆盖项深合并进 config.raw（仅本次任务生效，不写盘）。"""
+    if not overrides:
+        return
+    _merge_node(config.raw, overrides, copy.deepcopy(config.raw))
+
+
+# ---------------- 输入 / 产物工具 ----------------
+
+def _to_abs(p: str) -> Path:
+    """相对路径统一相对项目根解析，避免受启动目录影响。"""
+    path = Path(p)
+    return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+
+def _resolve_input(req: SubmitRequest, task_id: str) -> str:
+    """优先用粘贴文本（落盘到 data/inputs），否则用文件路径。"""
+    if req.input_text and req.input_text.strip():
+        inputs_dir = PROJECT_ROOT / "data" / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        path = inputs_dir / f"submitted_{task_id}.md"
+        path.write_text(req.input_text, encoding="utf-8")
+        return str(path)
+    if not req.input_path:
+        raise ValueError("必须提供 input_path（文件路径）或 input_text（粘贴内容）之一")
+    return req.input_path
+
+
+def _read_json(path: Path) -> dict:
+    if not path.exists():
+        raise HTTPException(404, f"产物不存在: {path.name}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _read_json_artifact(task_id: str, name: str) -> dict:
+    return _read_json(_runs_dir(task_id) / name)
+
+
+def _infer_input_path(task_id: str) -> str | None:
+    """CLI 直接产出的任务没有 API 记录，从中间产物反推原始输入路径。"""
+    task_dir = _runs_dir(task_id)
+    for name, key in (("article.json", "source_path"), ("product.json", "source")):
+        f = task_dir / name
+        if f.exists():
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if data.get(key):
+                    return str(data[key])
+            except Exception:  # noqa: BLE001
+                pass
+    return None
+
+
+def _list_files(task_id: str) -> list[dict]:
+    """列出任务目录（含子目录）内全部文件，用于前端文件浏览器。"""
+    task_dir = _runs_dir(task_id)
+    files: list[dict] = []
+    if not task_dir.exists():
+        return files
+    for p in sorted(task_dir.rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts:
+            continue
+        rel = p.relative_to(task_dir).as_posix()
+        files.append({"name": rel, "size": p.stat().st_size})
+    return files
+
+
+def _artifact_info(task_id: str) -> dict:
+    runs_dir = _runs_dir(task_id)
+    out_dir = _output_dir(task_id)
+    return {
+        "has_video": (out_dir / "final.mp4").exists() or (runs_dir / "final.mp4").exists(),
+        "has_cover": (out_dir / "cover.png").exists(),
+        "has_storyboard": (runs_dir / "storyboard.json").exists(),
+        "has_qc": (runs_dir / "qc_report.json").exists(),
+        "has_publish": (out_dir / "publish.json").exists(),
+    }
+
+
+def _stage_progress(task_id: str) -> dict:
+    runs_dir = _runs_dir(task_id)
+    if not (runs_dir / "task_state.json").exists():
+        return {}
+    try:
+        state = TaskState.load(runs_dir)
+        return {k: v.value for k, v in state.stages.items()}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _decorate_storyboard(task_id: str, sb: dict) -> dict:
+    """为分镜中的素材路径附加可通过 /runs/{id}/file 访问的 URL。"""
+    base = _runs_dir(task_id)
+    for scene in sb.get("scenes", []):
+        visual = scene.get("visual") or {}
+        pairs = (("card_path", "card_url"), ("image_path", "image_url"),
+                 ("avatar_video_path", "avatar_url"))
+        for key, url_key in pairs:
+            p = scene.get(key) or visual.get(key)
+            rel = _rel_to(base, p) if p else None
+            if rel:
+                scene[url_key] = f"/runs/{task_id}/file?name={quote(rel)}"
+    return sb
+
+
+def _derive_status(stages: dict, error: str | None) -> str | None:
+    """从磁盘状态推断 CLI 任务的状态（API 任务则以任务表为准）。"""
+    if error:
+        return "failed"
+    values = list(stages.values())
+    if values and all(v == "done" for v in values):
+        return "success"
+    if "failed" in values:
+        return "failed"
+    return None
+
+
+def _run_detail(task_id: str, with_files: bool = False) -> dict:
+    """合并 API 任务表与磁盘产物，得到单个任务的完整视图。"""
+    task_dir = _runs_dir(task_id)
+    task = _get_task(task_id)
+    if not task_dir.exists() and not task:
+        raise HTTPException(404, "任务不存在")
+
+    entry: dict = {"task_id": task_id, "profile": None, "status": None,
+                   "created_at": None, "updated_at": None, "error": None,
+                   "input_path": None, "renderer": None, "stages": {}}
+    if task_dir.exists():
+        state_file = task_dir / "task_state.json"
+        if state_file.exists():
+            try:
+                state = TaskState.load(task_dir)
+                entry["profile"] = state.profile
+                entry["stages"] = {k: v.value for k, v in state.stages.items()}
+                if state.error:
+                    entry["error"] = state.error
+            except Exception:  # noqa: BLE001
+                entry["stages"] = {}
+        entry.setdefault("stages", {})
+        entry["updated_at"] = datetime.fromtimestamp(
+            task_dir.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+    if task:
+        entry["profile"] = entry["profile"] or task.get("profile")
+        entry["status"] = task.get("status")
+        entry["created_at"] = task.get("created_at")
+        entry["input_path"] = entry["input_path"] or task.get("input_path")
+        entry["renderer"] = task.get("renderer")
+        if task.get("error"):
+            entry["error"] = task["error"]
+    if not entry["status"]:
+        entry["status"] = _derive_status(entry.get("stages", {}),
+                                         entry.get("error")) or "unknown"
+    if not entry["input_path"]:
+        entry["input_path"] = _infer_input_path(task_id)
+    entry.update(_artifact_info(task_id))
+    if with_files:
+        entry["files"] = _list_files(task_id)
+    return entry
+
+
+def _run_pipeline(task_id: str, input_path: str | None, profile: str,
+                  opts: dict | None = None) -> None:
+    opts = opts or {}
+    try:
+        _update_task(task_id, status="running")
+        config = load_config(profile)
+        _apply_overrides(config, opts.get("overrides"))
+        if opts.get("renderer"):
+            config.raw.setdefault("video", {})["renderer"] = opts["renderer"]
+        pipeline = Pipeline(config, REGISTRY)
+        kwargs: dict = {"task_id": task_id, "from_stage": opts.get("from_stage")}
+        if input_path:
+            kwargs["input_path"] = _to_abs(input_path)
+        pipeline.run(**kwargs)
+        _update_task(task_id, status="success")
+    except Exception as exc:  # noqa: BLE001
+        _update_task(task_id, status="failed", error=str(exc))
+
+
+# ---------------- 前端界面 ----------------
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(_STATIC_DIR / "index.html")
+
+
+# ---------------- 任务提交 / 查询 ----------------
+
+@app.post("/videos", status_code=202)
+def submit_video(req: SubmitRequest) -> dict:
+    task_id = req.task_id or _new_task_id()
+    existing = _get_task(task_id)
+    if existing and existing["status"] in ("queued", "running"):
+        raise HTTPException(409, f"任务 {task_id} 已存在且未结束")
+    try:
+        resolved = _resolve_input(req, task_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    opts = req.model_dump(exclude={"input_path", "input_text", "task_id"})
+    _create_task(task_id, {"task_id": task_id, "profile": req.profile,
+                           "input_path": resolved, "status": "queued",
+                           "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                           **opts})
+    threading.Thread(target=_run_pipeline,
+                     args=(task_id, resolved, req.profile, opts), daemon=True).start()
+    return {"task_id": task_id, "status": "queued"}
+
+
+@app.post("/tasks/{task_id}/resume", status_code=202)
+def resume_task(task_id: str, req: ResumeRequest) -> dict:
+    task = _get_task(task_id)
+    if task and task["status"] in ("queued", "running"):
+        raise HTTPException(409, "任务正在运行，无法续跑")
+    profile = None
+    input_path = None
+    if task:
+        profile = task.get("profile", "quant_sci")
+        input_path = task.get("input_path")
+    else:
+        task_dir = _runs_dir(task_id)
+        if not (task_dir / "task_state.json").exists():
+            raise HTTPException(404, "任务不存在")
+        try:
+            profile = TaskState.load(task_dir).profile
+        except Exception:  # noqa: BLE001
+            profile = "quant_sci"
+        input_path = _infer_input_path(task_id)
+    opts = {"from_stage": req.from_stage, "renderer": req.renderer,
+            "overrides": req.overrides}
+    _create_task(task_id, {"task_id": task_id, "profile": profile,
+                           "input_path": input_path, "status": "queued",
+                           "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                           "error": None, "overrides": req.overrides or {},
+                           "from_stage": req.from_stage, "renderer": req.renderer})
+    threading.Thread(target=_run_pipeline,
+                     args=(task_id, input_path, profile, opts), daemon=True).start()
+    return {"task_id": task_id, "status": "queued"}
+
+
+@app.get("/tasks")
+def list_tasks() -> dict:
+    return {"tasks": _snapshot_tasks()}
+
+
+@app.get("/tasks/{task_id}")
+def get_task(task_id: str) -> dict:
+    task = _get_task(task_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    task = dict(task)
+    task["stages"] = _stage_progress(task_id)
+    task.update(_artifact_info(task_id))
+    return task
+
+
+# ---------------- 历史产物浏览 ----------------
+
+@app.get("/runs")
+def list_runs() -> dict:
+    ids: set[str] = set()
+    runs_dir = PROJECT_ROOT / "data" / "runs"
+    if runs_dir.exists():
+        ids |= {d.name for d in runs_dir.iterdir() if d.is_dir()}
+    with _LOCK:
+        ids |= set(TASKS.keys())
+    runs = [_run_detail(tid) for tid in ids]
+    runs.sort(key=lambda r: r.get("updated_at") or r.get("created_at") or "",
+              reverse=True)
+    return {"runs": runs}
+
+
+@app.get("/runs/{task_id}")
+def get_run(task_id: str) -> dict:
+    return _run_detail(task_id, with_files=True)
+
+
+@app.get("/runs/{task_id}/file")
+def get_run_file(task_id: str, name: str = Query(..., description="任务目录内相对路径")) \
+        -> FileResponse:
+    for base in (_runs_dir(task_id), _output_dir(task_id)):
+        if not base.exists():
+            continue
+        try:
+            target = (base.resolve() / name).resolve()
+            target.relative_to(base.resolve())
+        except Exception:  # noqa: BLE001 - 非法路径（含越权）直接跳过
+            continue
+        if target.is_file():
+            media = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            return FileResponse(target, media_type=media, filename=target.name)
+    raise HTTPException(404, "文件不存在")
+
+
+@app.get("/batches")
+def list_batches() -> dict:
+    out_dir = PROJECT_ROOT / "data" / "output"
+    batches: list[dict] = []
+    if out_dir.exists():
+        for d in sorted(out_dir.glob("batch_*"), reverse=True):
+            report = d / "report.json"
+            if not report.exists():
+                continue
+            try:
+                batches.append(json.loads(report.read_text(encoding="utf-8")))
+            except Exception:  # noqa: BLE001
+                continue
+    return {"batches": batches}
+
+
+# ---------------- 成片 / 封面 / 中间产物 ----------------
+
+@app.get("/tasks/{task_id}/video")
+def get_video(task_id: str) -> FileResponse:
+    final = _output_dir(task_id) / "final.mp4"
+    if not final.exists():
+        final = _runs_dir(task_id) / "final.mp4"
+    if not final.exists():
+        raise HTTPException(404, "成片尚未生成")
+    return FileResponse(final, media_type="video/mp4", filename=f"{task_id}.mp4")
+
+
+@app.get("/tasks/{task_id}/cover")
+def get_cover(task_id: str) -> FileResponse:
+    cover = _output_dir(task_id) / "cover.png"
+    if not cover.exists():
+        raise HTTPException(404, "封面尚未生成")
+    return FileResponse(cover, media_type="image/png")
+
+
+@app.get("/tasks/{task_id}/storyboard")
+def get_storyboard(task_id: str) -> dict:
+    return _decorate_storyboard(task_id, _read_json_artifact(task_id, "storyboard.json"))
+
+
+@app.get("/tasks/{task_id}/qc")
+def get_qc(task_id: str) -> dict:
+    return _read_json_artifact(task_id, "qc_report.json")
+
+
+@app.get("/tasks/{task_id}/publish")
+def get_publish(task_id: str) -> dict:
+    return _read_json(_output_dir(task_id) / "publish.json")
+
+
+# ---------------- 元信息 ----------------
+
+@app.get("/profiles")
+def list_profiles() -> dict:
+    profiles_dir = PROJECT_ROOT / "configs" / "profiles"
+    profiles = [p.stem for p in sorted(profiles_dir.glob("*.yaml"))]
+    return {"profiles": profiles}
+
+
+@app.get("/samples")
+def list_samples() -> dict:
+    inputs_dir = PROJECT_ROOT / "data" / "inputs"
+    if not inputs_dir.exists():
+        return {"samples": []}
+    samples = [{"name": p.name, "path": str(p.relative_to(PROJECT_ROOT))}
+               for p in sorted(inputs_dir.glob("*"))
+               if p.suffix.lower() in (".md", ".json", ".txt")]
+    return {"samples": samples}
+
+
+@app.get("/config")
+def get_config(profile: str = "quant_sci") -> dict:
+    """返回指定 profile 的完整配置树，供前端渲染可覆盖的表单。
+
+    敏感字段（api_key 等）的值会被抹空并列入 ``secrets``，前端留空即表示不修改。
+    """
+    raw = copy.deepcopy(load_config(profile).raw)
+    secrets: list[str] = []
+
+    def _walk(node: dict, prefix: str) -> None:
+        for k, v in list(node.items()):
+            path = f"{prefix}{k}"
+            if isinstance(v, dict):
+                _walk(v, f"{path}.")
+            elif _is_secret(path):
+                # 无论是否已配置都按密钥处理：值一律抹空，前端留空即表示不修改
+                node[k] = ""
+                secrets.append(path)
+
+    _walk(raw, "")
+    return {"profile": profile, "config": raw, "secrets": secrets}
+
+
+@app.get("/defaults")
+def get_defaults(profile: str = "quant_sci") -> dict:
+    """返回关键配置默认值（兼容旧版前端；新前端请使用 /config）。"""
+    raw = load_config(profile).raw
+    return {
+        "tts": {"voice": raw.get("tts", {}).get("voice"),
+                "rate": raw.get("tts", {}).get("rate")},
+        "video": {k: raw.get("video", {}).get(k)
+                  for k in ("renderer", "fps", "crf", "fade_duration",
+                            "max_duration_sec", "width", "height")},
+        "bgm": {"path": raw.get("bgm", {}).get("path"),
+                "volume": raw.get("bgm", {}).get("volume")},
+        "subtitle": {k: raw.get("subtitle", {}).get(k)
+                     for k in ("font_size", "outline")},
+        "image": {"provider": raw.get("image", {}).get("provider"),
+                  "providers": _IMAGE_PROVIDERS},
+        "avatar": {"provider": raw.get("avatar", {}).get("provider"),
+                   "providers": _AVATAR_PROVIDERS},
+        "stages": STAGE_ORDER,
+        "voices": _TTS_VOICES,
+    }

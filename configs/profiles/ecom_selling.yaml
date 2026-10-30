@@ -1,0 +1,18 @@
+# 电商带货 Profile：商品卡 → 口播带货短视频
+profile: ecom_selling
+parser: product_card
+prompt_pack: ecom_selling
+style: promo_bright
+voices:
+  narrator: zh-CN-XiaoxiaoNeural    # 晓晓：亲和力强，适合带货
+scene_types: [avatar_talking, product_showcase, text_card, price_tag, cta_end]
+avatar_talking: true                # 以数字人口播开场（走 avatar provider）
+script:
+  max_narration_chars: 200          # 30-45 秒带货视频
+  hook_hint: "前 3 秒钩子：痛点/反差/限时"
+qc:
+  # 广告法极限词表（部分示例）
+  sensitive_words: ["最", "第一", "绝对", "100%", "顶级", "国家级", "疗效", "零风险", "秒杀一切"]
+  require_disclaimer: true
+  disclaimer_text: "本内容为广告，效果因人而异"
+  price_consistency: true

@@ -1,0 +1,25 @@
+# 电商促销风格：明亮暖色、高对比（剪映风统一版）
+# 配色依据《docs/短视频字幕配色调研.md》：亮底禁用黄字（黄配白底对比度仅 1.07:1 不可读），
+# 价格/促销大字改用红字；原价浅灰划线淡化，形成"价值-价格"反差
+name: promo_bright
+colors:
+  background: "#FFF6EC"
+  panel: "#FFFFFF"
+  primary: "#E04E20"      # 促销橙红（标题/产品名，3.7:1）
+  accent: "#C62828"       # 价格/限时促销大字（亮底红字 5.3:1，替代不可读的黄字）
+  warning: "#B71C1C"      # 禁忌/售后提示（深红小字，6.2:1）
+  text: "#2B2B2B"
+  subtext: "#6B6B6B"       # 次要信息（5.0:1）
+  code_bg: "#FFFFFF"
+  code_highlight: "#FFF0D9"
+fonts:
+  title: "C:/Windows/Fonts/msyhbd.ttc"
+  body: "C:/Windows/Fonts/msyh.ttc"
+  mono: "C:/Windows/Fonts/consola.ttf"
+layout:
+  margin: 70
+  title_size: 60
+  body_size: 38
+  code_size: 34
+  line_spacing: 1.5
+logo_text: "QuantCast"

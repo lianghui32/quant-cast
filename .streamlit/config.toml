@@ -1,0 +1,12 @@
+# Streamlit WebUI 主题：与剪映风前端控制台保持一致
+# （近黑底 + 青蓝紫点缀 + 玻璃拟态面板色）
+[theme]
+base = "dark"
+primaryColor = "#4d7cff"
+backgroundColor = "#07070c"
+secondaryBackgroundColor = "#16161f"
+textColor = "#f4f5fa"
+font = "sans serif"
+
+[theme.sidebar]
+backgroundColor = "#101018"

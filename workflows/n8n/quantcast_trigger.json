@@ -1,0 +1,51 @@
+{
+  "name": "QuantCast 自动触发生产",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "/path/to/quant-cast/data/inputs",
+        "events": ["added"]
+      },
+      "id": "a1-trigger",
+      "name": "监听新文章/商品卡",
+      "type": "n8n-nodes-base.localFileTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8000/videos",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"input_path\": $json.fileName || $json.path, \"profile\": \"quant_sci\" } }}",
+        "options": {}
+      },
+      "id": "a2-submit",
+      "name": "调用 QuantCast API 提交任务",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "content": "任务已提交：{{ $json.task_id }}",
+        "additionalFields": {}
+      },
+      "id": "a3-notify",
+      "name": "通知（企业微信/Telegram/邮件，按需替换）",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [440, 0]
+    }
+  ],
+  "connections": {
+    "监听新文章/商品卡": {
+      "main": [[{ "node": "调用 QuantCast API 提交任务", "type": "main", "index": 0 }]]
+    },
+    "调用 QuantCast API 提交任务": {
+      "main": [[{ "node": "通知（企业微信/Telegram/邮件，按需替换）", "type": "main", "index": 0 }]]
+    }
+  },
+  "notes": "导入 n8n 后需将 path 改为本机 quant-cast/data/inputs 绝对路径，并保证 FastAPI（uvicorn quant_cast.api.main:app --port 8000）已启动。"
+}

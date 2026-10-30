@@ -1,0 +1,13 @@
+# 量化科普 Profile：绑定解析器/prompt包/风格/音色/QC规则
+profile: quant_sci
+parser: markdown_article
+prompt_pack: quant_sci
+style: quant_dark
+voices:
+  narrator: zh-CN-YunxiNeural
+scene_types: [hook_text, illustration, text_card, formula, code, summary, disclaimer]
+cover_illustration: true      # 钩子后插入 AI 配图封面（走 image provider）
+qc_rules: [sensitive_words, disclaimer, tech_probe]
+script:
+  max_narration_chars: 280      # 约 60-75 秒口播
+  hook_hint: "前 3 秒钩子：数字/反常识/痛点提问"

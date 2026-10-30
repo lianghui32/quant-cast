@@ -1,0 +1,56 @@
+# 基础配置：路径、模型 provider、渲染参数
+project_name: quant-cast
+
+paths:
+  inputs: data/inputs
+  runs: data/runs        # 每次任务的中间产物（可复跑、可审计）
+  output: data/output    # 最终成片与发布物料
+
+llm:
+  provider: auto          # auto=有 key 走 openai_compatible，否则 mock
+  base_url: ${LLM_BASE_URL:https://api.deepseek.com/v1}
+  api_key: ${LLM_API_KEY:}
+  model: ${LLM_MODEL:deepseek-chat}
+  timeout: 60
+
+tts:
+  provider: edge_tts
+  voice: ${TTS_VOICE:zh-CN-YunxiNeural}
+  rate: "+8%"             # 抖音节奏略快
+
+image:
+  provider: mock          # mock | comfyui | dashscope（无 key 自动降级 mock）
+  comfyui_url: ${COMFYUI_URL:http://127.0.0.1:8188}
+  workflow_path: ${COMFYUI_WORKFLOW:}
+  output_node: "9"
+  dashscope_api_key: ${DASHSCOPE_API_KEY:}
+  model: wanx2.1-t2i-turbo
+
+avatar:
+  provider: mock          # mock | heygen（无 key 自动降级 mock）
+  heygen_api_key: ${HEYGEN_API_KEY:}
+
+bgm:
+  path: ${BGM_PATH:}      # 背景音乐文件路径（留空则不启用；人声出现时自动闪避压低）
+  volume: 0.35            # BGM 混合音量（相对人声）
+
+video:
+  width: 1080
+  height: 1920            # 9:16 竖屏
+  fps: 30
+  max_duration_sec: 90    # 科普短视频目标时长上限
+  crf: 20
+  renderer: ffmpeg_card   # ffmpeg_card | remotion
+  fade_duration: 0.2      # 场景间淡入淡出时长（秒），0 表示关闭
+
+subtitle:
+  max_chars_per_line: 14
+  font_size: 15           # ASS force_style 字号（相对虚拟分辨率 288，≈成片 100px）
+  margin_v: 30            # ASS MarginV 单位（288 虚拟高度下 30 ≈ 距底部 200px）
+  outline: 3              # 描边宽度（相对 PlayRes 288，约成片 20px，抖音大字幕风格）
+  shadow: 1               # 阴影深度，增强对比度
+
+qc:
+  sensitive_words: ["稳赚", "保本", "百分百", "无风险", "翻倍"]   # 金融合规
+  require_disclaimer: true
+  disclaimer_text: "内容仅供学习交流，不构成投资建议"
