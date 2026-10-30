@@ -55,6 +55,12 @@ class SceneType(str, Enum):
     # —— AI 素材生成 ——
     ILLUSTRATION = "illustration"
     AVATAR_TALKING = "avatar_talking"
+    # —— 人设故事（creator_story）——
+    CHAT_DIALOGUE = "chat_dialogue"   # 聊天框情景再现（气泡左右分侧）
+    SYSTEM_ALERT = "system_alert"     # 拟真系统弹窗（标题+正文+按钮）
+    SPLIT_SCREEN = "split_screen"     # 左右分屏对照卡
+    QUOTE_CARD = "quote_card"         # 金句卡（情绪顶点）
+    STAT_CARD = "stat_card"           # 数字统计卡（大数字+标签组）
 
 
 class SceneVisual(BaseModel):
@@ -74,6 +80,19 @@ class SceneVisual(BaseModel):
     # —— AI 素材生成字段 ——
     prompt: str = ""              # illustration 的文生图提示词
     avatar_video_path: str = ""   # avatar_talking 生成的数字人视频
+    # —— 人设故事（creator_story）字段 ——
+    messages: list[dict] = Field(default_factory=list)  # 聊天框: [{speaker, text, side: left|right}]
+    alert_title: str = ""         # 弹窗标题，如「卖出信号」
+    alert_body: str = ""          # 弹窗正文
+    actions: list[str] = Field(default_factory=list)    # 弹窗按钮，如 ["执行", "忽略"]
+    left: dict = Field(default_factory=dict)            # 分屏左栏 {"label": "机", "lines": [...]}
+    right: dict = Field(default_factory=dict)           # 分屏右栏 {"label": "人", "lines": [...]}
+    quote: str = ""               # 金句主行
+    quote_sub: str = ""           # 金句强调子行（红色）
+    stats: list[dict] = Field(default_factory=list)     # 数字卡: [{"value": "882", "label": "天"}]
+    # —— 配图提示词精修产物（s3 回填）——
+    prompt_en: str = ""           # 英文提示词（MJ / SD / ComfyUI 用）
+    negative_prompt: str = ""     # 负面提示词（SD / ComfyUI 用）
 
 
 class ProductInfo(BaseModel):

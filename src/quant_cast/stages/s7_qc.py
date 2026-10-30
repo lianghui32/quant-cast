@@ -5,7 +5,7 @@ import json
 
 from ..core.media import ffprobe_duration, ffprobe_streams
 from ..core.pipeline import Context
-from ..core.schemas import Storyboard
+from ..core.schemas import SceneType, Storyboard
 
 # 单字敏感词（如广告法极限词"最"）的子串匹配易误伤时间/顺序类常用词，这里维护豁免搭配
 _SINGLE_CHAR_SAFE_BIGRAMS = frozenset({"最近", "最后", "最初", "最终"})
@@ -30,6 +30,19 @@ def _find_sensitive_hits(text: str, words: list[str]) -> list[str]:
             hits.append(w)
             start = i + len(w)
     return hits
+
+
+def _drama_notice(cfg, storyboard: Storyboard) -> tuple[bool, str]:
+    """演绎声明三件套检查：角标配置 + 叠甲声明卡（DISCLAIMER 镜头）+ 结尾声明。"""
+    badge = str(cfg.profile.get("corner_badge", ""))
+    has_card = any(s.type == SceneType.DISCLAIMER for s in storyboard.scenes)
+    ending = " ".join(s.narration + s.visual.text for s in storyboard.scenes[-3:])
+    has_end = any(kw in ending for kw in
+                  ("仅供娱乐", "请勿模仿", "投资有风险", "不构成投资建议"))
+    ok = bool(badge) and has_card and has_end
+    detail = (f"角标={'有' if badge else '无'} 叠甲卡={'有' if has_card else '无'} "
+              f"结尾声明={'有' if has_end else '无'}")
+    return ok, detail
 
 
 def run(ctx: Context) -> None:
@@ -69,6 +82,11 @@ def run(ctx: Context) -> None:
                   cfg["qc"]["disclaimer_text"][:8] in s.visual.text
                   for s in storyboard.scenes)
         check("disclaimer", has, "风险提示条")
+
+    if cfg["qc"].get("require_drama_notice"):
+        # 演绎声明三件套：角标配置 + 叠甲声明卡 + 结尾声明（人设故事号合规门禁）
+        ok, detail = _drama_notice(cfg, storyboard)
+        check("drama_notice", ok, detail)
 
     if cfg["qc"].get("price_consistency"):
         prices = {s.visual.price for s in storyboard.scenes

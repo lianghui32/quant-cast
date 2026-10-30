@@ -26,12 +26,16 @@ class DashScopeImage(ImageProvider):
         return {"Authorization": f"Bearer {self.api_key}"}
 
     def generate(self, prompt: str, out_path: Path,
-                 size: tuple[int, int] = (1080, 1920)) -> Path:
+                 size: tuple[int, int] = (1080, 1920),
+                 negative_prompt: str = "") -> Path:
+        inp: dict = {"prompt": prompt}
+        if negative_prompt:
+            inp["negative_prompt"] = negative_prompt
         r = self.client.post(
             "/api/v1/services/aigc/text2image/image-synthesis",
             headers={**self._headers(), "X-DashScope-Async": "enable",
                      "Content-Type": "application/json"},
-            json={"model": self.model, "input": {"prompt": prompt},
+            json={"model": self.model, "input": inp,
                   "parameters": {"size": f"{size[0]}*{size[1]}", "n": 1}},
         )
         r.raise_for_status()

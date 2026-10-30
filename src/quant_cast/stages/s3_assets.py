@@ -1,15 +1,25 @@
 """s3 素材生成：为 illustration / avatar_talking 镜头调用对应 Provider 生成素材。
 
-- illustration：create_image → 回填 visual.image_path
+- illustration：提示词精修（LLM 可用时产出 中文/英文/负面词 三件套）→ create_image
 - avatar_talking：create_avatar → 回填 visual.avatar_video_path
 生成失败不阻断：降级为无素材（s6 渲染器会退回纯卡片）。
+
+提示词精修策略（image_prompt_refiner 模板存在于 prompt 包时启用）：
+- prompt 非空且 prompt_en 为空 → LLM 精修产出 {prompt_zh, prompt_en, negative_prompt} 回填
+- LLM 不可用/输出非法 → 原样使用现有 prompt，不阻断
+- provider 取词：comfyui（SD 系）用英文 prompt_en + negative_prompt；
+  其余（dashscope 万相等）用精修后的中文 prompt
 """
 from __future__ import annotations
+
+import json
 
 from ..core.pipeline import Context
 from ..core.schemas import SceneType, Storyboard
 from ..providers.avatar import create_avatar
 from ..providers.image import create_image
+from ..providers.llm import create_llm
+from .s2_script_storyboard import _extract_json
 
 
 def run(ctx: Context) -> None:
@@ -18,15 +28,35 @@ def run(ctx: Context) -> None:
     assets_dir = ctx.task_dir / "assets"
     assets_dir.mkdir(exist_ok=True)
 
-    image_cfg = ctx.config["image"]
-    avatar_cfg = ctx.config["avatar"]
-    width, height = ctx.config["video"]["width"], ctx.config["video"]["height"]
+    cfg = ctx.config
+    image_cfg = cfg["image"]
+    avatar_cfg = cfg["avatar"]
+    width, height = cfg["video"]["width"], cfg["video"]["height"]
+    use_en = image_cfg.get("provider") == "comfyui"   # SD 系用英文提示词 + 负面词
 
     for scene in storyboard.scenes:
         if scene.type == SceneType.ILLUSTRATION and scene.visual.prompt:
-            out = assets_dir / f"illustration_{scene.id:02d}.png"
+            # —— 提示词精修（模板缺失/LLM 不可用则跳过，原词直出）——
             try:
-                create_image(image_cfg).generate(scene.visual.prompt, out, (width, height))
+                raw = create_llm(cfg["llm"]).chat(cfg.prompt(
+                    "image_prompt_refiner",
+                    prompt=scene.visual.prompt, narration=scene.narration))
+                data = _extract_json(raw)
+                if str(data.get("prompt_zh") or "").strip():
+                    scene.visual.prompt = str(data["prompt_zh"]).strip()
+                scene.visual.prompt_en = str(data.get("prompt_en") or "").strip()
+                scene.visual.negative_prompt = str(data.get("negative_prompt") or "").strip()
+                ctx.logger.info("配图提示词精修完成: 镜头 %d", scene.id)
+            except Exception as exc:  # noqa: BLE001 - 精修是增强项，失败不阻断
+                ctx.logger.warning("配图提示词精修跳过（镜头 %d）: %s", scene.id, exc)
+
+            out = assets_dir / f"illustration_{scene.id:02d}.png"
+            gen_prompt = (scene.visual.prompt_en or scene.visual.prompt) if use_en \
+                else scene.visual.prompt
+            negative = scene.visual.negative_prompt if use_en else ""
+            try:
+                create_image(image_cfg).generate(gen_prompt, out, (width, height),
+                                                 negative_prompt=negative)
                 scene.visual.image_path = str(out)
                 ctx.logger.info("配图生成完成: 镜头 %d", scene.id)
             except Exception as exc:  # noqa: BLE001 - 降级，不阻断

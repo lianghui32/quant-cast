@@ -76,6 +76,10 @@ python -m quant_cast.cli run data/inputs/sample_momentum_factor.md --profile qua
 # 电商带货：商品卡 JSON → 带货口播视频（黄金3秒公式 + 广告法合规 QC + 价格一致性校验）
 python -m quant_cast.cli run data/inputs/sample_skincare.json --profile ecom_selling
 
+# 人设故事：个人经历 Markdown → 聊天框/系统弹窗/分屏/金句卡混剪视频
+# （合规三件套：片头角标 + 叠甲卡 + 结尾声明，QC 门禁 require_drama_notice）
+python -m quant_cast.cli run data/inputs/first_video_declare.md --profile creator_story
+
 # 批量生产：多个商品一次跑完，输出汇总报告
 python -m quant_cast.cli run-batch data/inputs/*.json --profile ecom_selling
 ```

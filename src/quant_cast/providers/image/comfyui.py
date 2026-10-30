@@ -33,18 +33,21 @@ class ComfyUIImage(ImageProvider):
         raw = self.workflow_path.read_text(encoding="utf-8")
         return json.loads(raw)
 
-    def _inject(self, workflow: dict, prompt: str, size: tuple[int, int]) -> dict:
+    def _inject(self, workflow: dict, prompt: str, size: tuple[int, int],
+                negative_prompt: str = "") -> dict:
         """把占位符替换为实际值（兼容字符串型 node id 的 API 格式工作流）。"""
         raw = json.dumps(workflow)
         raw = (raw.replace("QUANTCAST_PROMPT", prompt)
+                  .replace("QUANTCAST_NEGATIVE", negative_prompt)
                   .replace("QUANTCAST_WIDTH", str(size[0]))
                   .replace("QUANTCAST_HEIGHT", str(size[1]))
                   .replace("QUANTCAST_SEED", str(int(time.time()) % 1_000_000)))
         return json.loads(raw)
 
     def generate(self, prompt: str, out_path: Path,
-                 size: tuple[int, int] = (1080, 1920)) -> Path:
-        workflow = self._inject(self._load_workflow(), prompt, size)
+                 size: tuple[int, int] = (1080, 1920),
+                 negative_prompt: str = "") -> Path:
+        workflow = self._inject(self._load_workflow(), prompt, size, negative_prompt)
         r = self.client.post("/prompt", json={"prompt": workflow})
         r.raise_for_status()
         prompt_id = r.json()["prompt_id"]

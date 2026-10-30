@@ -12,7 +12,8 @@ class MockImage(ImageProvider):
     name = "mock"
 
     def generate(self, prompt: str, out_path: Path,
-                 size: tuple[int, int] = (1080, 1920)) -> Path:
+                 size: tuple[int, int] = (1080, 1920),
+                 negative_prompt: str = "") -> Path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         img = Image.new("RGB", size, (30, 34, 48))
         draw = ImageDraw.Draw(img)

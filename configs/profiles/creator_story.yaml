@@ -1,0 +1,22 @@
+# 人设故事 Profile：个人经历叙事 → 聊天框/弹窗/金句卡混剪短视频
+# 参照首期实践：data/inputs/first_video_declare.md + docs/first_video_shot_list.md
+profile: creator_story
+parser: markdown_article
+prompt_pack: creator_story
+style: quant_dark
+voices:
+  narrator: zh-CN-YunxiNeural
+  hr: zh-CN-XiaoxiaoNeural          # 对话角色预留（多角色 TTS 用）
+  mom: zh-CN-XiaoyiNeural
+scene_types: [hook_text, stat_card, chat_dialogue, system_alert, split_screen,
+              quote_card, text_card, illustration, disclaimer, cta_end]
+cover_illustration: false          # 人设号以卡片情景再现为主，AI 配图按需（分镜里出 illustration 镜头）
+corner_badge: "内容含演绎成分，仅供娱乐"   # 片头起常驻右上角合规角标
+script:
+  max_narration_chars: 400         # 人设号叙事体，约 90 秒口播
+  hook_hint: "前 3 秒钩子：数字战绩/反差自嘲/悬念提问"
+qc:
+  sensitive_words: ["稳赚", "保本", "百分百", "无风险", "翻倍", "荐股", "带单", "加群"]
+  require_disclaimer: true
+  disclaimer_text: "本视频为个人经历分享，部分情节经过夸张演绎，仅供娱乐，不构成任何投资建议"
+  require_drama_notice: true       # 演绎声明三件套：角标 + 叠甲卡 + 结尾声明

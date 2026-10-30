@@ -43,6 +43,8 @@ def run(ctx: Context) -> None:
         ctx.artifact("storyboard.json").read_text(encoding="utf-8"))
     tts = create_tts(ctx.config["tts"])
     max_chars = ctx.config["subtitle"].get("max_chars_per_line", 14)
+    # 多角色配音：scene.voice_id → profile.voices 映射（narrator 为默认音色）
+    voices = ctx.config.profile.get("voices", {})
 
     audio_dir = ctx.task_dir / "audio"
     all_cues: list[SubtitleCue] = []
@@ -53,8 +55,9 @@ def run(ctx: Context) -> None:
             # 无口播镜头：使用时长占位，生成静默间隔
             scene.audio_duration = scene.duration_hint
         else:
+            voice = voices.get(scene.voice_id) or voices.get("narrator")
             out_path = audio_dir / f"scene_{scene.id:02d}.mp3"
-            result = tts.synthesize(scene.narration, out_path)
+            result = tts.synthesize(scene.narration, out_path, voice=voice)
             scene.audio_path = result.audio_path
             scene.audio_duration = result.duration
             for cue in _merge_cues(result.cues, max_chars):

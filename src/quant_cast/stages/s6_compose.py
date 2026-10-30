@@ -23,9 +23,10 @@ _plt_rcparams_done = False
 # ---------------- 卡片渲染 ----------------
 
 class CardRenderer:
-    def __init__(self, style: dict, width: int, height: int):
+    def __init__(self, style: dict, width: int, height: int, corner_badge: str = ""):
         self.style = style
         self.w, self.h = width, height
+        self.corner_badge = corner_badge   # 合规角标（如「内容含演绎成分，仅供娱乐」）
         c = style["colors"]
         self.colors = {k: v for k, v in c.items()}
         fonts = style["fonts"]
@@ -64,6 +65,17 @@ class CardRenderer:
             tw = draw.textlength(logo, font=self.font_small)
             draw.text((self.w - self.margin - tw, self.margin // 2), logo,
                       font=self.font_small, fill=self.colors["subtext"])
+        # 合规角标：右上角常驻（logo 已占该行时挂到下一行），带底条保证可读
+        if self.corner_badge:
+            tw = draw.textlength(self.corner_badge, font=self.font_small)
+            bx, by = self.w - self.margin - tw, self.margin // 2
+            if logo:
+                by += int(self.font_small.size * 1.8)
+            draw.rounded_rectangle(
+                [bx - 14, by - 6, bx + tw + 14, by + self.font_small.size + 6],
+                radius=10, fill=self.colors.get("panel", self.colors["background"]))
+            draw.text((bx, by), self.corner_badge, font=self.font_small,
+                      fill=self.colors.get("warning", self.colors["subtext"]))
         return img, draw
 
     def _draw_centered(self, draw: ImageDraw.ImageDraw, lines: list[str],
@@ -88,6 +100,12 @@ class CardRenderer:
             SceneType.PRICE_TAG: self._price_tag,
             SceneType.CTA_END: self._cta_end,
             SceneType.ILLUSTRATION: self._illustration,
+            # —— 人设故事（creator_story）——
+            SceneType.CHAT_DIALOGUE: self._chat_dialogue,
+            SceneType.SYSTEM_ALERT: self._system_alert,
+            SceneType.SPLIT_SCREEN: self._split_screen,
+            SceneType.QUOTE_CARD: self._quote_card,
+            SceneType.STAT_CARD: self._stat_card,
         }[scene.type]
         handler(scene.visual, out_path)
 
@@ -329,6 +347,199 @@ class CardRenderer:
                       font=self.font_small, fill=self.colors["subtext"])
         img.save(out_path)
 
+    # -- 人设故事（creator_story）卡型 --
+
+    def _bubble_body_font(self, est_height, max_height: int) -> ImageFont.FreeTypeFont:
+        """对话/弹窗自适应字号：估算总高超限则逐级缩小。"""
+        for size in range(self.font_body.size, 20, -4):
+            font = ImageFont.truetype(self.style["fonts"]["body"], size)
+            if est_height(font) <= max_height:
+                return font
+        return ImageFont.truetype(self.style["fonts"]["body"], 20)
+
+    def _chat_dialogue(self, v, out_path: Path) -> None:
+        """聊天框情景再现：气泡左右分侧，speaker 小标签，字号自适应防溢出。"""
+        img, draw = self._new_card()
+        msgs = v.messages or ([{"speaker": "", "text": v.text, "side": "left"}]
+                              if v.text else [])
+        top = self.margin
+        if v.heading:
+            draw.text((self.margin, top), v.heading, font=self.font_title,
+                      fill=self.colors["primary"])
+            top += int(self.font_title.size * 2.2)
+        bottom = self.h - self.margin
+        pad_x, pad_y, gap = 30, 20, 34
+        max_text_w = int((self.w - self.margin * 2) * 0.72)
+
+        def height_at(font) -> int:
+            h = 0
+            for m in msgs:
+                lines = self._wrap(str(m.get("text", "")), font, max_text_w)
+                if str(m.get("speaker", "")):
+                    h += int(self.font_small.size * 1.6)
+                h += pad_y * 2 + int(font.size * 1.4) * len(lines) + gap
+            return h
+
+        font = self._bubble_body_font(height_at, bottom - top)
+        y = top + max(0, (bottom - top - height_at(font)) // 2)
+        for m in msgs:
+            side = str(m.get("side", "left"))
+            speaker = str(m.get("speaker", ""))
+            if speaker:
+                sw = draw.textlength(speaker, font=self.font_small)
+                sx = self.margin + 8 if side == "left" else self.w - self.margin - 8 - sw
+                draw.text((sx, y), speaker, font=self.font_small,
+                          fill=self.colors["subtext"])
+                y += int(self.font_small.size * 1.6)
+            lines = self._wrap(str(m.get("text", "")), font, max_text_w)
+            bw = min(max(draw.textlength(l, font=font) for l in lines) + pad_x * 2,
+                     self.w - self.margin * 2)
+            bh = pad_y * 2 + int(font.size * 1.4) * len(lines)
+            x1 = self.margin + 8 if side == "left" else self.w - self.margin - 8 - bw
+            fill = self.colors.get("bubble_left", self.colors["panel"]) \
+                if side == "left" else self.colors.get("bubble_right", self.colors["primary"])
+            txt = self.colors["text"] if side == "left" else self.colors["background"]
+            draw.rounded_rectangle([x1, y, x1 + bw, y + bh], radius=24, fill=fill)
+            ty = y + pad_y
+            for line in lines:
+                draw.text((x1 + pad_x, ty), line, font=font, fill=txt)
+                ty += int(font.size * 1.4)
+            y += bh + gap
+        img.save(out_path)
+
+    def _system_alert(self, v, out_path: Path) -> None:
+        """拟真系统弹窗：标题栏 + 正文 + 按钮排（首按钮主色，其余描边）。"""
+        img, draw = self._new_card()
+        title = v.alert_title or "系统提示"
+        body = v.alert_body or v.text
+        pad, btn_h = 50, 104
+        max_body_w = self.w - self.margin * 2 - pad * 2
+
+        def height_at(font) -> int:
+            lines = self._wrap(body, font, max_body_w)
+            h = 90 + 24 + int(font.size * 1.5) * len(lines) + 50
+            return h + (btn_h + 40 if v.actions else 30)
+
+        font = self._bubble_body_font(height_at, self.h - self.margin * 4)
+        lines = self._wrap(body, font, max_body_w)
+        panel_h = height_at(font)
+        px1, py1 = self.margin, (self.h - panel_h) // 2
+        pw = self.w - self.margin * 2
+        draw.rounded_rectangle([px1, py1, px1 + pw, py1 + panel_h],
+                               radius=28, fill=self.colors["panel"])
+        # 标题栏：accent 竖条 + 标题 + 分隔线
+        draw.rectangle([px1 + pad - 14, py1 + 34, px1 + pad - 2, py1 + 72],
+                       fill=self.colors["accent"])
+        draw.text((px1 + pad + 10, py1 + 32), title, font=self.font_body,
+                  fill=self.colors["primary"])
+        draw.line([(px1 + 30, py1 + 96), (px1 + pw - 30, py1 + 96)],
+                  fill=self.colors["code_highlight"], width=2)
+        ty = py1 + 120
+        for line in lines:
+            draw.text((px1 + pad, ty), line, font=font, fill=self.colors["text"])
+            ty += int(font.size * 1.5)
+        # 按钮排
+        if v.actions:
+            n = len(v.actions)
+            bw = min(260, (pw - pad * 2 - (n - 1) * 30) // n)
+            bh, by = 76, py1 + panel_h - btn_h + 20
+            bx = px1 + (pw - (bw * n + 30 * (n - 1))) // 2
+            for i, label in enumerate(v.actions):
+                if i == 0:
+                    draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=16,
+                                           fill=self.colors["primary"])
+                    fg = self.colors["background"]
+                else:
+                    draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=16,
+                                           outline=self.colors["subtext"], width=2)
+                    fg = self.colors["subtext"]
+                lw = draw.textlength(label, font=self.font_body)
+                draw.text((bx + (bw - lw) / 2, by + (bh - self.font_body.size) / 2),
+                          label, font=self.font_body, fill=fg)
+                bx += bw + 30
+        img.save(out_path)
+
+    def _split_screen(self, v, out_path: Path) -> None:
+        """左右分屏对照卡：中缝分割，两侧 label 大字 + 要点列表。"""
+        img, draw = self._new_card()
+        cx = self.w // 2
+        draw.line([(cx, self.margin), (cx, self.h - self.margin)],
+                  fill=self.colors["subtext"], width=4)
+        for data, color in ((v.left, "primary"), (v.right, "accent")):
+            if not data:
+                continue
+            hx1 = self.margin if data is v.left else cx + 48
+            hx2 = cx - 48 if data is v.left else self.w - self.margin
+            maxw = hx2 - hx1
+            y = self.h // 4
+            label = str(data.get("label", ""))
+            if label:
+                lw = draw.textlength(label, font=self.font_title)
+                draw.text((hx1 + (maxw - lw) // 2, y), label, font=self.font_title,
+                          fill=self.colors[color])
+                y += int(self.font_title.size * 2.2)
+            for item in [str(x) for x in (data.get("lines") or [])]:
+                for line in self._wrap(item, self.font_body, maxw):
+                    draw.text((hx1, y), line, font=self.font_body,
+                              fill=self.colors["text"])
+                    y += int(self.font_body.size * self.line_spacing)
+                y += 24
+        img.save(out_path)
+
+    def _quote_card(self, v, out_path: Path) -> None:
+        """金句卡：近黑底居中大字，强调子行红色（情绪顶点专用，节奏最慢）。"""
+        img, draw = self._new_card()
+        bg = self.colors.get("quote_bg", self.colors["background"])
+        if bg.lower() != self.colors["background"].lower():
+            draw.rectangle([0, 0, self.w, self.h], fill=bg)
+        quote = v.quote or v.text
+        sub = v.quote_sub
+        line_h = int(self.font_title.size * self.line_spacing)
+        main_lines = self._wrap(quote, self.font_title, self.w - self.margin * 2)
+        sub_lines = self._wrap(sub, self.font_title, self.w - self.margin * 2) if sub else []
+        gap = 50 if sub else 0
+        total = line_h * len(main_lines) + gap + line_h * len(sub_lines)
+        y = self.h // 2 - total // 2
+        for line in main_lines:
+            tw = draw.textlength(line, font=self.font_title)
+            draw.text(((self.w - tw) / 2, y), line, font=self.font_title,
+                      fill=self.colors["text"])
+            y += line_h
+        y += gap
+        for line in sub_lines:
+            tw = draw.textlength(line, font=self.font_title)
+            draw.text(((self.w - tw) / 2, y), line, font=self.font_title,
+                      fill=self.colors.get("warning", self.colors["accent"]))
+            y += line_h
+        img.save(out_path)
+
+    def _stat_card(self, v, out_path: Path) -> None:
+        """数字统计卡：特大号数字 + 标签纵向排布（战绩/反转/数字钩子）。"""
+        img, draw = self._new_card()
+        stats = v.stats or ([{"value": v.text, "label": ""}] if v.text else [])
+        big = ImageFont.truetype(self.style["fonts"]["title"], 120)
+        y = self.h // 5
+        if v.heading:
+            draw.text((self.margin, y), v.heading, font=self.font_title,
+                      fill=self.colors["primary"])
+            y += int(self.font_title.size * 2)
+            draw.rectangle([self.margin, y, self.margin + 100, y + 8],
+                           fill=self.colors["accent"])
+            y += 90
+        step = min(int(big.size * 1.6),
+                   (self.h - y - self.margin) // max(1, len(stats)))
+        for s in stats:
+            value, label = str(s.get("value", "")), str(s.get("label", ""))
+            vw = draw.textlength(value, font=big)
+            lw = draw.textlength(label, font=self.font_body)
+            x = (self.w - vw - (30 + lw if label else 0)) / 2
+            draw.text((x, y), value, font=big, fill=self.colors["accent"])
+            if label:
+                draw.text((x + vw + 30, y + (big.size - self.font_body.size) // 2),
+                          label, font=self.font_body, fill=self.colors["text"])
+            y += step
+        img.save(out_path)
+
 
 # ---------------- FFmpeg 合成 ----------------
 
@@ -480,7 +691,8 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     cfg = ctx.config
     cards_dir = ctx.task_dir / "cards"
     cards_dir.mkdir(exist_ok=True)
-    renderer = CardRenderer(cfg.style, cfg["video"]["width"], cfg["video"]["height"])
+    renderer = CardRenderer(cfg.style, cfg["video"]["width"], cfg["video"]["height"],
+                            corner_badge=str(cfg.profile.get("corner_badge", "")))
     renderer._tmp_dir = str(workdir)
 
     import shutil

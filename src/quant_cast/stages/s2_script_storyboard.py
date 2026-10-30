@@ -229,6 +229,7 @@ def llm_storyboard(ctx: Context, article: ArticleDoc, script: str) -> Storyboard
     prompt = cfg.prompt(
         "storyboard_planner", script=script,
         formulas="\n".join(article.formulas) or "（无）", codes=codes,
+        disclaimer=cfg["qc"].get("disclaimer_text", ""),
     )
     raw = create_llm(cfg["llm"]).chat(prompt)
     return _build_scenes(_extract_json(raw), article.title)
