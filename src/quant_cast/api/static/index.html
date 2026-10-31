@@ -309,7 +309,7 @@
         <label>上传文件（.md / .json / .txt）</label>
         <input type="text" id="fileHint" placeholder="点击选择文件，自动读取内容" readonly style="cursor:pointer">
       </div>
-      <input type="file" id="fileInput" accept=".md,.json,.txt,.markdown" hidden>
+      <input type="file" id="fileInput" accept=".md,.json,.txt,.markdown,.py" hidden>
 
       <label>渲染器</label>
       <select id="renderer">
@@ -498,6 +498,7 @@ const PROFILE_DESC = {
   ecom_selling: "电商带货：商品卡 JSON → 带货口播（广告法合规 + 价格校验，可数字人口播开场）。",
   creator_story: "人设故事：个人经历 → 聊天/弹窗/金句卡混剪（含演绎声明合规三件套）。",
   novel: "小说/网文：章节叙事 → 文字卡 + AI 氛围配图 + 对话气泡（追更引导，无 key 也能跑）。",
+  code_demo: "代码演示：上传 .py → 沙箱自动运行 → 代码卡 + 运行结果卡 + matplotlib 图表（无 key 也能跑）。",
 };
 function updateProfileHint() {
   const p = document.getElementById("profile").value;

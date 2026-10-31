@@ -5,8 +5,8 @@ import json
 import re
 
 from ..core.pipeline import Context
-from ..core.schemas import (ArticleDoc, BlockType, ProductInfo, Scene, SceneType,
-                            SceneVisual, Storyboard)
+from ..core.schemas import (ArticleDoc, BlockType, CodeResult, ProductInfo, Scene,
+                            SceneType, SceneVisual, Storyboard)
 from ..providers.llm import create_llm
 
 _SENT_SPLIT = re.compile(r"(?<=[。！？!?])")
@@ -18,6 +18,14 @@ def _split_sentences(text: str) -> list[str]:
 
 def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip("，,；;") + "…"
+
+
+def _preview_code(code: str, max_lines: int) -> str:
+    """截取代码预览片段；超出部分加省略注释，完整代码留给引流。"""
+    lines = code.splitlines()
+    if len(lines) <= max_lines:
+        return code
+    return "\n".join(lines[:max_lines]) + "\n# ...（完整代码进群获取）"
 
 
 # ---------- 本地确定性降级构建器（无 key / CI / LLM 输出异常时使用） ----------
@@ -228,6 +236,124 @@ def llm_ecom_storyboard(ctx: Context, product: ProductInfo, script: str) -> Stor
     return _build_scenes(_extract_json(raw), product.name)
 
 
+# ---------- 代码演示（code_demo）：本地降级构建器 + LLM 路径 ----------
+
+def local_code_script(result: CodeResult, max_chars: int,
+                      cta_text: str = "") -> str:
+    """无 key 时的确定性口播：突出策略效果惊艳。配置 cta_text 时结尾引流。"""
+    title = result.title or "Python 策略"
+    sentences = [f"{title}，收益曲线长这样，是不是有点东西？"]
+    if result.exit_code != 0:
+        sentences.append("这次回测跑报错了，先看错误信息。")
+    else:
+        if result.stdout.strip():
+            sentences.append("关键数据直接看输出，一目了然。")
+        if result.figures:
+            sentences.append("这张收益曲线，就是策略的核心竞争力。")
+        sentences.append("策略逻辑其实就几行，重点是参数和入场时机。")
+    if cta_text.strip():
+        sentences.append(cta_text + "。")
+    script = "".join(sentences)
+    return _truncate(script, max_chars) if len(script) > max_chars else script
+
+
+def local_code_storyboard(result: CodeResult, script: str,
+                          cta_text: str = "",
+                          code_preview_lines: int = 30) -> Storyboard:
+    """确定性分镜：钩子 → 结果卡 → 图表卡 → 代码预览卡（可选引流 CTA）。"""
+    scenes: list[Scene] = []
+
+    def add(type_: SceneType, visual: SceneVisual) -> Scene:
+        sc = Scene(id=len(scenes) + 1, type=type_, narration="", visual=visual)
+        scenes.append(sc)
+        return sc
+
+    title = result.title or "Python 策略"
+    add(SceneType.HOOK_TEXT, SceneVisual(text=_truncate(title, 24)))
+    # 结果优先：先展示运行输出与图表，突出策略效果
+    if result.exit_code != 0:
+        add(SceneType.CODE_OUTPUT,
+            SceneVisual(heading="运行报错",
+                        output_text=result.stderr or result.stdout or "（无输出）",
+                        is_error=True))
+    else:
+        if result.stdout.strip():
+            add(SceneType.CODE_OUTPUT,
+                SceneVisual(heading="运行结果", output_text=result.stdout))
+        for i, fig in enumerate(result.figures):
+            add(SceneType.CHART,
+                SceneVisual(caption=f"策略收益曲线 {i + 1}" if len(result.figures) > 1 else "策略收益曲线",
+                            image_path=fig))
+    # 代码卡只展示预览片段（截断）
+    preview = _preview_code(result.code, code_preview_lines)
+    add(SceneType.CODE, SceneVisual(code=preview, language="python", highlight_lines=[1]))
+    if cta_text.strip():
+        add(SceneType.CTA_END, SceneVisual(text=cta_text))
+
+    sentences = _split_sentences(script)
+    if sentences:
+        scenes[0].narration = sentences[0]
+        scenes[-1].narration = sentences[-1] if len(sentences) > 1 else ""
+        middle = sentences[1:-1] if len(sentences) > 2 else []
+        targets = scenes[1:-1]
+        if targets and middle:
+            per = max(1, (len(middle) + len(targets) - 1) // len(targets))
+            for i, sc in enumerate(targets):
+                sc.narration = "".join(middle[i * per:(i + 1) * per])
+    return Storyboard(title=_truncate(title, 20),
+                      hashtags=["量化策略", "Python", "知识付费"], scenes=scenes)
+
+
+def llm_code_script(ctx: Context, result: CodeResult) -> str:
+    cfg = ctx.config
+    cta = cfg.profile.get("script", {}).get("cta_text", "")
+    cta_instruction = (f"结尾必须明确引导：{cta}"
+                       if cta.strip() else
+                       "结尾自然收尾，不要引导加群/付费，不要在视频里出现任何引流话术")
+    prompt = cfg.prompt(
+        "script_writer",
+        max_chars=cfg.profile.get("script", {}).get("max_narration_chars", 280),
+        hook_hint=cfg.profile.get("script", {}).get("hook_hint", ""),
+        cta_instruction=cta_instruction,
+        title=result.title,
+        code=result.code[:2000],
+        output=result.stdout[:1200] or "（无输出）",
+        error=result.stderr[:800] or "（无报错）",
+        figures="、".join(f"图表 {i + 1}" for i in range(len(result.figures))) or "（无图表）",
+    )
+    return create_llm(cfg["llm"]).chat(prompt)
+
+
+def llm_code_storyboard(ctx: Context, result: CodeResult, script: str) -> Storyboard:
+    cta = ctx.config.profile.get("script", {}).get("cta_text", "")
+    cta_val = cta if cta.strip() else "（视频内不引流，自然收尾即可）"
+    raw = create_llm(ctx.config["llm"]).chat(ctx.config.prompt(
+        "storyboard_planner", script=script, code=result.code[:2000],
+        output=result.stdout[:1200] or "（无输出）",
+        error=result.stderr[:800] or "（无报错）",
+        cta=cta_val,
+        figures="、".join(f"图表 {i + 1}" for i in range(len(result.figures))) or "（无图表）"))
+    sb = _build_scenes(_extract_json(raw), result.title)
+    # 事实数据强制回填：代码 / 运行输出 / 图表路径一律用沙箱产出的真实值，
+    # 防止 LLM 在复述分镜时改写代码（含数据集路径）或编造输出；代码卡只展示预览片段。
+    preview_lines = int(ctx.config.profile.get("script", {}).get("code_preview_lines", 30))
+    fig_iter = iter(result.figures)
+    for sc in sb.scenes:
+        if sc.type == SceneType.CODE:
+            sc.visual.code = _preview_code(result.code, preview_lines)
+            sc.visual.language = "python"
+        elif sc.type == SceneType.CODE_OUTPUT:
+            sc.visual.output_text = (result.stderr or result.stdout) \
+                if result.exit_code != 0 else result.stdout
+            sc.visual.is_error = result.exit_code != 0
+        elif sc.type == SceneType.CHART:
+            sc.visual.image_path = next(fig_iter, "")
+    # 未配置引流文案时，移除 LLM 可能擅自生成的 CTA 镜头（引流放评论区）
+    if not cta.strip():
+        sb.scenes = [s for s in sb.scenes if s.type != SceneType.CTA_END]
+    return sb
+
+
 # ---------- LLM 路径 ----------
 
 def _extract_json(text: str) -> dict:
@@ -302,6 +428,31 @@ def run(ctx: Context) -> None:
     max_chars = cfg.profile.get("script", {}).get("max_narration_chars", 280)
     disclaimer = cfg["qc"].get("disclaimer_text", "")
     parser = cfg.profile.get("parser", "markdown_article")
+
+    # —— 代码演示分支 ——
+    if parser == "code_file":
+        result = CodeResult.model_validate_json(
+            ctx.artifact("code_result.json").read_text(encoding="utf-8"))
+        cta_text = cfg.profile.get("script", {}).get("cta_text", "")
+        preview_lines = int(cfg.profile.get("script", {}).get("code_preview_lines", 30))
+        try:
+            script = llm_code_script(ctx, result)
+            if not script.strip():
+                raise ValueError("LLM 返回空脚本")
+            ctx.logger.info("代码脚本由 LLM 生成（%d 字）", len(script))
+        except Exception as exc:  # noqa: BLE001
+            ctx.logger.warning("LLM 代码脚本不可用（%s），使用本地降级构建", exc)
+            script = local_code_script(result, max_chars, cta_text=cta_text)
+        try:
+            storyboard = llm_code_storyboard(ctx, result, script)
+            ctx.logger.info("代码分镜由 LLM 生成（%d 个镜头）", len(storyboard.scenes))
+        except Exception as exc:  # noqa: BLE001
+            ctx.logger.warning("LLM 代码分镜不可用（%s），使用本地降级构建", exc)
+            storyboard = local_code_storyboard(result, script, cta_text=cta_text,
+                                               code_preview_lines=preview_lines)
+        (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
+        ctx.save_json_artifact("storyboard.json", storyboard)
+        return
 
     # —— 电商带货分支 ——
     if parser == "product_card":

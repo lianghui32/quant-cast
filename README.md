@@ -80,9 +80,14 @@ python -m quant_cast.cli run data/inputs/sample_skincare.json --profile ecom_sel
 # （合规三件套：片头角标 + 叠甲卡 + 结尾声明，QC 门禁 require_drama_notice）
 python -m quant_cast.cli run data/inputs/first_video_declare.md --profile creator_story
 
+# 代码演示：上传 .py → 沙箱运行 → 「代码卡 + 运行结果卡 + matplotlib 图表」视频
+python -m quant_cast.cli run data/inputs/sample_code_demo.py --profile code_demo
+
 # 批量生产：多个商品一次跑完，输出汇总报告
 python -m quant_cast.cli run-batch data/inputs/*.json --profile ecom_selling
 ```
+
+> **代码演示（code_demo）**：输入一个 Python 源文件，流水线会在独立子进程沙箱中真实运行它（默认 30s 超时、输出截断、图表数量上限），捕获 stdout/stderr 并自动收集 matplotlib 图表，再编排成「代码卡 → 运行结果卡 → 图表卡」的视频。无 LLM key 也能跑（本地确定性脚本/分镜降级）；前端控制台可直接上传 `.py` 提交。
 
 新增内容类型 = 新增一个 profile YAML + prompt 包 +（可选）卡片渲染器，不改业务代码。
 

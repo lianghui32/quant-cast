@@ -100,6 +100,9 @@ class CardRenderer:
             SceneType.PRICE_TAG: self._price_tag,
             SceneType.CTA_END: self._cta_end,
             SceneType.ILLUSTRATION: self._illustration,
+            # —— 代码演示（code_demo）——
+            SceneType.CODE_OUTPUT: self._code_output,
+            SceneType.CHART: self._chart,
             # —— 人设故事（creator_story）——
             SceneType.CHAT_DIALOGUE: self._chat_dialogue,
             SceneType.SYSTEM_ALERT: self._system_alert,
@@ -345,6 +348,85 @@ class CardRenderer:
             tw = draw.textlength(hint, font=self.font_small)
             draw.text(((self.w - tw) / 2, panel_bottom - 64), hint,
                       font=self.font_small, fill=self.colors["subtext"])
+        img.save(out_path)
+
+    # -- 代码演示（code_demo）卡型 --
+
+    def _code_output(self, v, out_path: Path) -> None:
+        """运行结果文本卡：终端风面板，报错用警示色标题与正文。"""
+        img, draw = self._new_card()
+        title = v.heading or ("运行报错" if v.is_error else "运行输出")
+        title_fill = self.colors.get("warning", self.colors["subtext"]) if v.is_error \
+            else self.colors["primary"]
+        y = self.h // 6
+        draw.text((self.margin, y), title, font=self.font_title, fill=title_fill)
+        y += int(self.font_title.size * 1.6)
+        draw.rectangle([self.margin, y, self.margin + 100, y + 8],
+                       fill=self.colors.get("warning", self.colors["accent"]) if v.is_error
+                       else self.colors["accent"])
+        y += 40
+
+        text = (v.output_text or "").strip() or "（无输出）"
+        lines = text.splitlines() or [""]
+        mono, mono_size = self._fit_mono_font(lines, self.w - self.margin * 2 - 60)
+        line_h = int(mono_size * 1.5)
+        max_lines = max(1, (self.h - y - self.margin) // line_h)
+        panel_h = min(len(lines), max_lines) * line_h + 60
+        draw.rounded_rectangle([self.margin, y, self.w - self.margin, y + panel_h],
+                               radius=24, fill=self.colors["code_bg"])
+        ty = y + 30
+        body_fill = self.colors.get("warning", self.colors["text"]) if v.is_error \
+            else self.colors["text"]
+        for line in lines[:max_lines]:
+            draw.text((self.margin + 30, ty), line, font=mono, fill=body_fill)
+            ty += line_h
+        img.save(out_path)
+
+    def _chart(self, v, out_path: Path) -> None:
+        """运行图表卡：展示 matplotlib 生成的 PNG，顶部标题 + 底部标签。"""
+        img, draw = self._new_card()
+        caption = v.caption or "运行图表"
+        tag_h = int(self.font_small.size * self.line_spacing * 2)
+        head_top = self.margin
+        area_top = head_top + int(self.font_title.size * 1.8) + 20
+        area_bottom = self.h - tag_h
+        area_h = max(1, area_bottom - area_top)
+        max_w = self.w - self.margin * 2
+
+        shown = False
+        if v.image_path and Path(v.image_path).exists():
+            try:
+                p = Image.open(v.image_path).convert("RGB")
+                p.thumbnail((max_w, area_h))
+                img.paste(p, ((self.w - p.width) // 2,
+                              area_top + (area_h - p.height) // 2))
+                shown = True
+            except Exception:
+                shown = False
+
+        draw.text((self.margin, head_top), caption, font=self.font_title,
+                  fill=self.colors["primary"])
+        draw.rectangle([self.margin, head_top + self.font_title.size + 14,
+                        self.margin + 100, head_top + self.font_title.size + 22],
+                       fill=self.colors["accent"])
+
+        if shown:
+            tag = "运行图表"
+            tw = draw.textlength(tag, font=self.font_small)
+            draw.text(((self.w - tw) / 2, self.h - tag_h + 10), tag,
+                      font=self.font_small, fill=self.colors["subtext"])
+        else:
+            panel_top, panel_bottom = area_top + area_h // 5, area_top + area_h * 4 // 5
+            draw.rounded_rectangle([self.margin, panel_top, self.w - self.margin, panel_bottom],
+                                   radius=28, outline=self.colors["primary"], width=3)
+            label = "图表未生成"
+            tw = draw.textlength(label, font=self.font_body)
+            draw.text(((self.w - tw) / 2, panel_top + 36), label,
+                      font=self.font_body, fill=self.colors["primary"])
+            hint = "代码中未调用 matplotlib，或图已为空"
+            tw = draw.textlength(hint, font=self.font_small)
+            draw.text(((self.w - tw) / 2, (panel_top + panel_bottom) // 2 + 20),
+                      hint, font=self.font_small, fill=self.colors["subtext"])
         img.save(out_path)
 
     # -- 人设故事（creator_story）卡型 --

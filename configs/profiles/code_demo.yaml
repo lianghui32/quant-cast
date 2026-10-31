@@ -1,0 +1,21 @@
+# 代码演示 Profile：上传/粘贴 Python 源码 → 沙箱运行 → 「结果卡 + 图表卡 + 代码预览」视频
+# 定位：展示策略效果惊艳（结果为真，沙箱真实运行）；完整代码引流放评论区，不强塞进视频
+# 无 LLM key 也能跑（本地确定性脚本/分镜降级）；matplotlib 图表由沙箱运行器自动收集
+profile: code_demo
+parser: code_file
+prompt_pack: code_demo
+style: quant_dark
+voices:
+  narrator: zh-CN-YunxiNeural
+scene_types: [hook_text, code_output, chart, code, cta_end]
+cover_illustration: false
+script:
+  max_narration_chars: 320          # 约 70-80 秒口播
+  hook_hint: "前 3 秒钩子：策略收益/胜率等惊艳数据，制造信息差"
+  cta_text: ""                      # 留空 = 视频内不引流（引流放评论区）；填入文案则末尾生成引流卡
+  code_preview_lines: 30            # 代码卡最多展示行数（超出截断，完整代码放评论区/进群获取）
+runtime:
+  timeout: 30                        # 代码沙箱运行超时（秒），超时按失败展示
+qc:
+  sensitive_words: []                # 代码演示非营销场景，代码输出不做过广告词误杀
+  require_disclaimer: false

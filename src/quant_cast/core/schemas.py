@@ -48,6 +48,9 @@ class SceneType(str, Enum):
     CODE = "code"
     SUMMARY = "summary"
     DISCLAIMER = "disclaimer"
+    # —— 代码演示（code_demo）——
+    CODE_OUTPUT = "code_output"   # 运行结果文本卡（stdout / stderr，终端风）
+    CHART = "chart"               # 运行生成的 matplotlib 图表卡
     # —— 电商带货 ——
     PRODUCT_SHOWCASE = "product_showcase"
     PRICE_TAG = "price_tag"
@@ -93,6 +96,10 @@ class SceneVisual(BaseModel):
     # —— 配图提示词精修产物（s3 回填）——
     prompt_en: str = ""           # 英文提示词（MJ / SD / ComfyUI 用）
     negative_prompt: str = ""     # 负面提示词（SD / ComfyUI 用）
+    # —— 代码演示（code_demo）——
+    output_text: str = ""         # code_output 镜头：运行 stdout / stderr 文本
+    is_error: bool = False        # code_output 镜头：是否为报错输出（用警示色）
+    caption: str = ""             # chart 镜头：图表标题 / 说明
 
 
 class ProductInfo(BaseModel):
@@ -104,6 +111,17 @@ class ProductInfo(BaseModel):
     target_audience: str = ""                                # 目标人群
     image_path: str = ""                                     # 白底图/场景图
     source: str = ""
+
+
+class CodeResult(BaseModel):
+    """代码演示：s1（code_file 解析器）产物——代码 + 沙箱运行结果 + 图表。"""
+    code: str = ""                                    # 用户提交的原始 Python 代码
+    title: str = "Python 代码演示"                     # 展示标题（来自注释/文件名）
+    stdout: str = ""                                  # 运行标准输出
+    stderr: str = ""                                  # 运行标准错误
+    exit_code: int = 0                                # 退出码（0 成功；-1 超时）
+    figures: list[str] = Field(default_factory=list)  # matplotlib 图表 PNG 绝对路径
+    source_path: str = ""
 
 
 class Scene(BaseModel):

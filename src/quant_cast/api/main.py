@@ -223,7 +223,9 @@ def _resolve_input(req: SubmitRequest, task_id: str) -> str:
     if req.input_text and req.input_text.strip():
         inputs_dir = PROJECT_ROOT / "data" / "inputs"
         inputs_dir.mkdir(parents=True, exist_ok=True)
-        path = inputs_dir / f"submitted_{task_id}.md"
+        # 代码演示 profile 的粘贴内容按 .py 落盘，其余按 Markdown
+        suffix = ".py" if req.profile == "code_demo" else ".md"
+        path = inputs_dir / f"submitted_{task_id}{suffix}"
         path.write_text(req.input_text, encoding="utf-8")
         return str(path)
     if not req.input_path:
@@ -606,7 +608,7 @@ def list_samples() -> dict:
         return {"samples": []}
     samples = [{"name": p.name, "path": str(p.relative_to(PROJECT_ROOT))}
                for p in sorted(inputs_dir.glob("*"))
-               if p.suffix.lower() in (".md", ".json", ".txt")]
+               if p.suffix.lower() in (".md", ".json", ".txt", ".py")]
     return {"samples": samples}
 
 
