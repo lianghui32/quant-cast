@@ -57,9 +57,80 @@ class CardRenderer:
             lines.append(cur)
         return lines
 
+    # -- 等宽字体 CJK 回退（Consolas 等无中文字形，直接画会出豆腐块）--
+    _CJK_RANGES = ((0x2E80, 0x9FFF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF))
+
+    @classmethod
+    def _is_cjk(cls, ch: str) -> bool:
+        return any(lo <= ord(ch) <= hi for lo, hi in cls._CJK_RANGES)
+
+    @classmethod
+    def _runs_by_font(cls, text: str) -> list[tuple[bool, str]]:
+        """把文本按字符类别切成连续段：[(是否CJK, run)]，供混排逐段选字体。"""
+        runs: list[tuple[bool, str]] = []
+        for ch in text:
+            kind = cls._is_cjk(ch)
+            if runs and runs[-1][0] == kind:
+                runs[-1] = (kind, runs[-1][1] + ch)
+            else:
+                runs.append((kind, ch))
+        return runs
+
+    @classmethod
+    def _mixed_length(cls, text: str, font: ImageFont.FreeTypeFont,
+                      cjk_font: ImageFont.FreeTypeFont) -> float:
+        """混排文本的实际像素宽度（CJK 段按回退字体计量）。"""
+        return sum((cjk_font if is_cjk else font).getlength(run)
+                   for is_cjk, run in cls._runs_by_font(text))
+
+    def _cjk_font(self, size: int) -> ImageFont.FreeTypeFont:
+        """与等宽字体同号的正文字体，用于 CJK 字符回退。"""
+        return ImageFont.truetype(self.style["fonts"]["body"], size)
+
+    def _draw_mixed(self, draw: ImageDraw.ImageDraw, xy: tuple[int, int], text: str,
+                    font: ImageFont.FreeTypeFont, fill: str,
+                    cjk_font: ImageFont.FreeTypeFont | None = None) -> None:
+        """混排绘制：CJK 段用回退字体、其余用原字体，按原字体基线对齐。"""
+        cjk = cjk_font or self._cjk_font(font.size)
+        x, y_top = xy
+        base_y = y_top + font.getmetrics()[0]
+        for is_cjk, run in self._runs_by_font(text):
+            f = cjk if is_cjk else font
+            draw.text((x, base_y), run, font=f, fill=fill, anchor="ls")
+            x += f.getlength(run)
+
     def _new_card(self) -> tuple[Image.Image, ImageDraw.ImageDraw]:
-        img = Image.new("RGB", (self.w, self.h), self.colors["background"])
+        # 纵向渐变底：background → panel，给纯色底增加纵深（无 panel 色则回退纯色）
+        base = Image.new("RGB", (self.w, self.h), self.colors["background"])
+        bottom_c = self.colors.get("panel", self.colors["background"])
+        if bottom_c != self.colors["background"]:
+            grad = Image.linear_gradient("L").resize((self.w, self.h))
+            img = Image.composite(Image.new("RGB", (self.w, self.h), bottom_c),
+                                  base, grad)
+        else:
+            img = base
         draw = ImageDraw.Draw(img)
+        # 点阵纹理：极低对比，给背景增加质感（layout.dot_texture=false 可关闭）
+        if self.style.get("layout", {}).get("dot_texture", True):
+            dot = _mix_hex(bottom_c, self.colors["text"], 0.05)
+            step, r = 56, 2
+            for gy in range(step, self.h - 80, step):
+                for gx in range(step, self.w - step + 1, step):
+                    draw.ellipse([gx - r, gy - r, gx + r, gy + r], fill=dot)
+        # 顶部品牌条：primary 细条贯穿，强化风格识别
+        draw.rectangle([0, 0, self.w, 6], fill=self.colors["primary"])
+        # 底部进度点：当前镜头 accent 高亮（render 未传进度时不画）
+        if self._progress:
+            idx, total = self._progress
+            gap = 22
+            cx = (self.w - (total - 1) * gap) / 2
+            inactive = _mix_hex(bottom_c, self.colors["subtext"], 0.45)
+            for i in range(total):
+                on = i == idx - 1
+                rr = 7 if on else 5
+                draw.ellipse([cx + i * gap - rr, self.h - 52 - rr,
+                              cx + i * gap + rr, self.h - 52 + rr],
+                             fill=self.colors["accent"] if on else inactive)
         logo = self.style.get("logo_text", "")
         if logo:
             tw = draw.textlength(logo, font=self.font_small)
@@ -88,7 +159,11 @@ class CardRenderer:
             y += line_h
 
     # -- 各场景类型 --
-    def render(self, scene: Scene, out_path: Path) -> None:
+    _progress: tuple[int, int] | None = None
+
+    def render(self, scene: Scene, out_path: Path,
+               progress: tuple[int, int] | None = None) -> None:
+        self._progress = progress
         handler = {
             SceneType.HOOK_TEXT: self._hook,
             SceneType.TEXT_CARD: self._text_card,
@@ -114,31 +189,53 @@ class CardRenderer:
 
     def _hook(self, v, out_path: Path) -> None:
         img, draw = self._new_card()
-        lines = self._wrap(v.text, self.font_title, self.w - self.margin * 2)
-        # 首行高亮为 accent 色，营造视觉冲击
+        lines = self._wrap(v.text, self.font_title, self.w - self.margin * 2 - 80)
         line_h = int(self.font_title.size * self.line_spacing)
-        y = self.h // 2 - line_h * len(lines) // 2
+        # 首行高亮为 accent 色；整块收入 panel 圆角面板，形成「金句板」
+        pad = 48
+        panel_h = len(lines) * line_h + pad * 2
+        py = (self.h - panel_h) // 2 - 30
+        draw.rounded_rectangle([self.margin, py, self.w - self.margin, py + panel_h],
+                               radius=32, fill=self.colors["panel"])
+        y = py + pad
         for i, line in enumerate(lines):
             tw = draw.textlength(line, font=self.font_title)
             draw.text(((self.w - tw) / 2, y), line, font=self.font_title,
                       fill=self.colors["accent"] if i == 0 else self.colors["text"])
             y += line_h
-        draw.rectangle([self.margin, y + 30, self.margin + 120, y + 42], fill=self.colors["primary"])
+        draw.rectangle([(self.w - 120) / 2, py + panel_h + 30,
+                        (self.w + 120) / 2, py + panel_h + 42],
+                       fill=self.colors["primary"])
         img.save(out_path)
 
     def _text_card(self, v, out_path: Path) -> None:
         img, draw = self._new_card()
-        y = self.h // 4
-        if v.heading:
-            draw.text((self.margin, y), v.heading, font=self.font_title,
+        # 标题 + 正文整体垂直居中；正文收入 panel 圆角面板，消除大片空黑
+        head_lines = (self._wrap(v.heading, self.font_title, self.w - self.margin * 2)
+                      if v.heading else [])
+        body_lines = (self._wrap(v.body, self.font_body, self.w - self.margin * 2 - 64)
+                      if v.body else [])
+        line_h = int(self.font_body.size * self.line_spacing)
+        panel_h = len(body_lines) * line_h + 56 if body_lines else 0
+        block_h = (len(head_lines) * int(self.font_title.size * self.line_spacing)
+                   + (44 if head_lines else 0) + panel_h)
+        y = (self.h - block_h) // 2
+        for line in head_lines:
+            draw.text((self.margin, y), line, font=self.font_title,
                       fill=self.colors["primary"])
-            y += int(self.font_title.size * 2)
-            draw.rectangle([self.margin, y, self.margin + 100, y + 8],
+            y += int(self.font_title.size * self.line_spacing)
+        if head_lines:
+            draw.rectangle([self.margin, y - 4, self.margin + 100, y + 4],
                            fill=self.colors["accent"])
-            y += 60
-        for line in self._wrap(v.body, self.font_body, self.w - self.margin * 2):
-            draw.text((self.margin, y), line, font=self.font_body, fill=self.colors["text"])
-            y += int(self.font_body.size * self.line_spacing)
+            y += 44
+        if body_lines:
+            draw.rounded_rectangle([self.margin, y, self.w - self.margin, y + panel_h],
+                                   radius=24, fill=self.colors["panel"])
+            ty = y + 28
+            for line in body_lines:
+                draw.text((self.margin + 32, ty), line, font=self.font_body,
+                          fill=self.colors["text"])
+                ty += line_h
         img.save(out_path)
 
     def _formula(self, v, out_path: Path) -> None:
@@ -174,13 +271,14 @@ class CardRenderer:
     _tmp_dir: str = "."
 
     def _fit_mono_font(self, lines: list[str], max_width: int) -> tuple[ImageFont.FreeTypeFont, int]:
-        """代码自适应字号：最长行超出面板宽度则逐级缩小。"""
+        """代码自适应字号：最长行超出面板宽度则逐级缩小（CJK 段按回退字体计量）。"""
         size = self.font_mono.size
         mono_path = self.style["fonts"]["mono"]
         while size > 18:
-            font = ImageFont.truetype(mono_path, size)
-            if all(font.getlength(l) <= max_width for l in lines):
-                return font, size
+            mono = ImageFont.truetype(mono_path, size)
+            cjk = self._cjk_font(size)
+            if all(self._mixed_length(l, mono, cjk) <= max_width for l in lines):
+                return mono, size
             size -= 2
         return ImageFont.truetype(mono_path, size), size
 
@@ -191,6 +289,7 @@ class CardRenderer:
         gutter = 70  # 行号栏宽度
         max_text_w = self.w - self.margin * 2 - pad * 2 - gutter - 20
         font_mono, mono_size = self._fit_mono_font(lines, max_text_w)
+        font_cjk = self._cjk_font(mono_size)
         line_h = int(mono_size * 1.6)
         panel_h = pad * 2 + line_h * len(lines) + 50
         py = (self.h - panel_h) // 2
@@ -209,22 +308,39 @@ class CardRenderer:
                                 y + line_h - 8], fill=self.colors["code_highlight"])
             draw.text((self.margin + pad, y), f"{idx:>2}  ", font=font_mono,
                       fill=self.colors["subtext"])
-            draw.text((self.margin + pad + gutter, y), line, font=font_mono,
-                      fill=self.colors["text"])
+            self._draw_mixed(draw, (self.margin + pad + gutter, y), line,
+                             font_mono, self.colors["text"], font_cjk)
             y += line_h
         img.save(out_path)
 
     def _summary(self, v, out_path: Path) -> None:
         img, draw = self._new_card()
-        y = self.h // 3
+        # 长要点自动折行，整体垂直居中，列表收入 panel 圆角面板
+        line_h = int(self.font_body.size * self.line_spacing)
+        item_gap = int(self.font_body.size * self.line_spacing * 0.5)
+        items = [self._wrap(p, self.font_body, self.w - self.margin * 2 - 108)
+                 for p in v.points if p.strip()]
+        list_h = sum(len(it) * line_h for it in items) + item_gap * max(0, len(items) - 1)
+        title_h = int(self.font_title.size * 2)
+        y = (self.h - title_h - list_h) // 2
         draw.text((self.margin, y), "要点回顾", font=self.font_title,
                   fill=self.colors["primary"])
-        y += int(self.font_title.size * 2)
-        for point in v.points:
-            draw.text((self.margin, y), "▍", font=self.font_body, fill=self.colors["accent"])
-            draw.text((self.margin + 50, y), point, font=self.font_body,
-                      fill=self.colors["text"])
-            y += int(self.font_body.size * self.line_spacing * 1.3)
+        y += title_h
+        if items:
+            pad = 32
+            draw.rounded_rectangle(
+                [self.margin, y, self.w - self.margin, y + list_h + pad * 2],
+                radius=24, fill=self.colors["panel"])
+            y += pad
+            for k, it in enumerate(items):
+                draw.text((self.margin + 28, y), "▍", font=self.font_body,
+                          fill=self.colors["accent"])
+                for line in it:
+                    draw.text((self.margin + 80, y), line, font=self.font_body,
+                              fill=self.colors["text"])
+                    y += line_h
+                if k < len(items) - 1:
+                    y += item_gap
         img.save(out_path)
 
     def _disclaimer(self, v, out_path: Path) -> None:
@@ -326,8 +442,8 @@ class CardRenderer:
 
         if shown:
             tag = "AI 配图"
-            tw = draw.textlength(tag, font=self.font_small)
-            draw.text(((self.w - tw) / 2, self.h - tag_h + 10), tag,
+            # 左对齐：底部中心区让给进度点
+            draw.text((self.margin, self.h - tag_h + 10), tag,
                       font=self.font_small, fill=self.colors["subtext"])
         else:
             # 无图：占位面板 + 提示词（分镜需求可视化，便于确认）
@@ -369,6 +485,7 @@ class CardRenderer:
         text = (v.output_text or "").strip() or "（无输出）"
         lines = text.splitlines() or [""]
         mono, mono_size = self._fit_mono_font(lines, self.w - self.margin * 2 - 60)
+        cjk = self._cjk_font(mono_size)
         line_h = int(mono_size * 1.5)
         max_lines = max(1, (self.h - y - self.margin) // line_h)
         panel_h = min(len(lines), max_lines) * line_h + 60
@@ -378,7 +495,8 @@ class CardRenderer:
         body_fill = self.colors.get("warning", self.colors["text"]) if v.is_error \
             else self.colors["text"]
         for line in lines[:max_lines]:
-            draw.text((self.margin + 30, ty), line, font=mono, fill=body_fill)
+            self._draw_mixed(draw, (self.margin + 30, ty), line, mono,
+                             body_fill, cjk)
             ty += line_h
         img.save(out_path)
 
@@ -398,8 +516,16 @@ class CardRenderer:
             try:
                 p = Image.open(v.image_path).convert("RGB")
                 p.thumbnail((max_w, area_h))
-                img.paste(p, ((self.w - p.width) // 2,
-                              area_top + (area_h - p.height) // 2))
+                px, py_ = (self.w - p.width) // 2, area_top + (area_h - p.height) // 2
+                corners = [p.getpixel((0, 0)), p.getpixel((p.width - 1, 0)),
+                           p.getpixel((0, p.height - 1)), p.getpixel((p.width - 1, p.height - 1))]
+                luma = sum(sum(c[:3]) / 3 for c in corners) / 4
+                if luma > 200:  # 白底图：加深色圆角衬底，避免与暗色卡片风格断裂
+                    pad = 18
+                    draw.rounded_rectangle([px - pad, py_ - pad, px + p.width + pad,
+                                            py_ + p.height + pad],
+                                           radius=20, fill=self.colors["panel"])
+                img.paste(p, (px, py_))
                 shown = True
             except Exception:
                 shown = False
@@ -412,8 +538,8 @@ class CardRenderer:
 
         if shown:
             tag = "运行图表"
-            tw = draw.textlength(tag, font=self.font_small)
-            draw.text(((self.w - tw) / 2, self.h - tag_h + 10), tag,
+            # 左对齐：底部中心区让给进度点
+            draw.text((self.margin, self.h - tag_h + 10), tag,
                       font=self.font_small, fill=self.colors["subtext"])
         else:
             panel_top, panel_bottom = area_top + area_h // 5, area_top + area_h * 4 // 5
@@ -625,21 +751,84 @@ class CardRenderer:
 
 # ---------------- FFmpeg 合成 ----------------
 
+_KB_SCALE = 1.15  # Ken Burns 超采样倍率：先放大再落回原分辨率，防止缓放文字发虚
+
+
+def _kenburns_filter(scene_id: int, frames: int, width: int, height: int,
+                     fps: int) -> str | None:
+    """静卡 Ken Burns 缓推滤镜链：按镜头 id 交替 zoom-in/zoom-out/左右平移。
+
+    smoothstep 缓动（t^2(3-2t)）避免匀速机械感；先 1.15x 超采样再输出原尺寸。
+    frames 过短（<8 帧）不启用，避免跳变；avatar 真人镜头不调用本滤镜。
+    """
+    if frames < 8:
+        return None
+    sw = round(width * _KB_SCALE / 2) * 2
+    sh = round(height * _KB_SCALE / 2) * 2
+    last = max(1, frames - 1)
+    e = f"(pow(on/{last},2)*(3-2*on/{last}))"
+    amp = 0.06
+    cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    mode = scene_id % 4
+    if mode == 0:
+        z = f"1+{amp:.3f}*{e}"
+    elif mode == 1:
+        z = f"{1 + amp:.3f}-{amp:.3f}*{e}"
+    elif mode == 2:
+        z = "1.040"
+        cx = f"(iw-ow)*on/{last}"
+    else:
+        z = "1.040"
+        cx = f"(iw-ow)*(1-on/{last})"
+    return (f"scale={sw}:{sh},"
+            f"zoompan=z='{z}':x='{cx}':y='{cy}':d={frames}"
+            f":s={width}x{height}:fps={fps}")
+
+
+def _xfade_graph(durations: list[float], cross: float) -> tuple[str, float]:
+    """xfade/acrossfade 链式 filter_complex：画面交叉淡化，音轨同步交叉淡化。
+
+    第 k 个接点偏移 = sum(d[0..k-1]) - k*cross；总时长 = sum(d) - (n-1)*cross，
+    音画在同一接点收缩，保证声画对齐。
+    """
+    n = len(durations)
+    parts: list[str] = []
+    off = 0.0
+    for i in range(1, n):
+        off += durations[i - 1] - cross
+        # filter_complex 中所有流引用（含首对输入）都必须带方括号
+        in_v = "[0:v]" if i == 1 else f"[v{i - 1}]"
+        in_a = "[0:a]" if i == 1 else f"[a{i - 1}]"
+        out_v = "[vout]" if i == n - 1 else f"[v{i}]"
+        out_a = "[aout]" if i == n - 1 else f"[a{i}]"
+        parts.append(f"{in_v}[{i}:v]xfade=transition=fade:duration={cross:.2f}"
+                     f":offset={off:.3f}{out_v}")
+        parts.append(f"{in_a}[{i}:a]acrossfade=d={cross:.2f}{out_a}")
+    return ";".join(parts), sum(durations) - (n - 1) * cross
+
+
 def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path) -> Path:
     duration = scene.audio_duration or scene.duration_hint
     fade = float(ctx.config["video"].get("fade_duration", 0.2))
     fade_out_start = max(0.0, duration - fade)
+    fps = int(ctx.config["video"]["fps"])
     out = workdir / f"scene_{scene.id:02d}.mp4"
-    args = ["-loop", "1", "-framerate", str(ctx.config["video"]["fps"]),
-            "-i", card.name]
+    # Ken Burns：单帧输入 + zoompan 生成整段；短镜头不启用时回退 -loop 静帧
+    kb = _kenburns_filter(scene.id, round(duration * fps),
+                          int(ctx.config["video"]["width"]),
+                          int(ctx.config["video"]["height"]), fps)
+    args = (["-framerate", str(fps), "-i", card.name] if kb
+            else ["-loop", "1", "-framerate", str(fps), "-i", card.name])
     if scene.audio_path:
         args += ["-i", Path(scene.audio_path).name]
     else:
         args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
     # 统一音频规格（避免 concat 时 Non-monotonic DTS）；淡入淡出消除场景硬切；-t 精确控时长
-    args += ["-t", f"{duration:.3f}",
-             "-vf", f"fade=t=in:st=0:d={fade:.2f},"
-                    f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}",
+    # 注：xfade 0.4s 窗口内 A 尾段淡出与 B 头段淡入互补（最低亮度约 87%），不会出现暗谷
+    vf = (f"{kb}," if kb else "") + (
+        f"fade=t=in:st=0:d={fade:.2f},"
+        f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
+    args += ["-t", f"{duration:.3f}", "-vf", vf,
              "-c:v", "libx264", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-ar", "44100", "-ac", "2", out.name]
     ffmpeg(args, cwd=workdir)
@@ -686,6 +875,16 @@ def _hex_luma(color: str) -> float:
     return 0.299 * r + 0.587 * g + 0.114 * b
 
 
+def _mix_hex(c1: str, c2: str, t: float) -> str:
+    """线性插值两个 #RRGGBB 颜色，t=0 返回 c1、t=1 返回 c2。"""
+    try:
+        a = [int(c1.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+        b = [int(c2.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    except ValueError:
+        return c1
+    return "#%02X%02X%02X" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
 def _subtitle_style(cfg) -> str:
     sub = cfg["subtitle"]
     bg = cfg.style.get("colors", {}).get("background", "#000000")
@@ -729,6 +928,10 @@ def _prepare_bgm(ctx: Context, duration: float, workdir: Path) -> Path | None:
     if not bgm_path:
         return None
     src = Path(bgm_path)
+    if not src.is_absolute():
+        # ffmpeg 子进程 cwd 会切到 workdir，相对路径必须先转绝对：
+        # 优先按当前进程解析（CLI 从仓库根运行时直接命中），否则回退项目根
+        src = src.resolve() if src.exists() else (PROJECT_ROOT / bgm_path)
     if not src.exists():
         ctx.logger.warning("BGM 文件不存在，跳过背景音乐: %s", bgm_path)
         return None
@@ -779,7 +982,8 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
 
     import shutil
     scene_videos: list[Path] = []
-    for scene in storyboard.scenes:
+    total = len(storyboard.scenes)
+    for si, scene in enumerate(storyboard.scenes, 1):
         if (scene.type == SceneType.AVATAR_TALKING
                 and scene.visual.avatar_video_path
                 and Path(scene.visual.avatar_video_path).exists()):
@@ -787,7 +991,7 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
             scene.video_path = str(workdir / scene_videos[-1].name)
             continue
         card = cards_dir / f"scene_{scene.id:02d}.png"
-        renderer.render(scene, card)
+        renderer.render(scene, card, progress=(si, total))
         scene.card_path = str(card)
         shutil.copy(card, workdir / card.name)
         if scene.audio_path:
@@ -795,13 +999,33 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
         scene_videos.append(_scene_video(ctx, scene, card, workdir))
         scene.video_path = str(workdir / scene_videos[-1].name)
 
-    # 无损拼接视频（-c copy，各场景编码参数一致），再提取人声轨统一交给收尾
-    concat_list = workdir / "concat.txt"
-    concat_list.write_text(
-        "".join(f"file '{p.name}'\n" for p in scene_videos), encoding="utf-8")
+    # 拼接：优先 xfade 交叉淡化（音轨 acrossfade 同步收缩）；段时长过短或
+    # xfade 失败（时间戳/GOP 等环境问题）自动回退 concat 无损拼接
+    import subprocess
+
+    cross = float(cfg["video"].get("xfade_duration", 0.4))
+    durations = [s.audio_duration or s.duration_hint for s in storyboard.scenes]
     silent = workdir / "silent.mp4"
-    ffmpeg(["-f", "concat", "-safe", "0", "-i", concat_list.name,
-            "-c", "copy", silent.name], cwd=workdir)
+    xfade_ok = (len(scene_videos) > 1 and cross > 0
+                and min(durations) > cross * 2)
+    if xfade_ok:
+        graph, _ = _xfade_graph(durations, cross)
+        xargs: list[str] = []
+        for p in scene_videos:
+            xargs += ["-i", p.name]
+        xargs += ["-filter_complex", graph, "-map", "[vout]", "-map", "[aout]",
+                  "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                  "-c:a", "aac", "-ar", "44100", "-ac", "2", silent.name]
+        try:
+            ffmpeg(xargs, cwd=workdir)
+        except (subprocess.SubprocessError, OSError):
+            xfade_ok = False
+    if not xfade_ok:
+        concat_list = workdir / "concat.txt"
+        concat_list.write_text(
+            "".join(f"file '{p.name}'\n" for p in scene_videos), encoding="utf-8")
+        ffmpeg(["-f", "concat", "-safe", "0", "-i", concat_list.name,
+                "-c", "copy", silent.name], cwd=workdir)
     voice = workdir / "voice.m4a"
     ffmpeg(["-i", silent.name, "-map", "0:a:0", "-c", "copy", voice.name], cwd=workdir)
 

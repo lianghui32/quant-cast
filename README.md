@@ -98,6 +98,7 @@ python -m quant_cast.cli run-batch data/inputs/*.json --profile ecom_selling
 | `quant-cast profiles` | 列出可用的内容类型 Profile |
 | `quant-cast run <输入> -p <profile>` | 生成视频（`--renderer` / `--task-id` / `--from-stage` 可覆盖） |
 | `quant-cast resume <task_id> --from-stage <阶段>` | 断点续跑已有任务 |
+| `quant-cast render-one <task_id> <scene_id>` | 单镜头预览：秒级渲染一张卡片 PNG（`--out` 自定义路径；`--set colors.background=#0B1020` 覆盖 style 键做风格 A/B），不触发 LLM / TTS / 合成 |
 | `quant-cast run-batch <输入...> -p <profile> [--glob "*.json"]` | 批量生产并输出汇总报告 |
 | `quant-cast run-graph <输入> -p <profile> --approval manual` | LangGraph 编排 + 发布前人工审核 |
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -10,7 +11,7 @@ import typer
 
 from .core.config import PROJECT_ROOT, load_config
 from .core.pipeline import Pipeline
-from .core.schemas import TaskState
+from .core.schemas import Storyboard, TaskState
 from .stages import REGISTRY
 
 app = typer.Typer(help="QuantCast：AI 科普短视频自动化工作流", add_completion=False)
@@ -73,6 +74,92 @@ def resume(task_id: str = typer.Argument(..., help="要续跑的任务 ID"),
     pipeline = Pipeline(config, REGISTRY)
     state = pipeline.run(task_id=task_id, from_stage=from_stage)
     typer.echo(f"续跑完成: {PROJECT_ROOT / 'data' / 'output' / state.task_id / 'final.mp4'}")
+
+
+def _parse_scalar(val: str):
+    """--set 值解析：true/false → 布尔，数字 → int/float，其余原样字符串（含 #hex 色）。"""
+    low = val.strip().lower()
+    if low in ("true", "false"):
+        return low == "true"
+    try:
+        return int(val)
+    except ValueError:
+        pass
+    try:
+        return float(val)
+    except ValueError:
+        return val
+
+
+def _apply_style_overrides(style: dict, pairs: list[str]) -> None:
+    """把 `a.b.c=value` 形式的覆盖写入 style 字典，路径不存在时报错。"""
+    for pair in pairs:
+        if "=" not in pair:
+            raise typer.BadParameter(f"--set 需要 key=value 格式：{pair}")
+        key, val = pair.split("=", 1)
+        node = style
+        keys = key.split(".")
+        for k in keys[:-1]:
+            if not isinstance(node.get(k), dict):
+                raise typer.BadParameter(f"--set 路径不存在：{key}")
+            node = node[k]
+        if keys[-1] not in node:
+            raise typer.BadParameter(
+                f"--set 键不存在：{key}（可用键见 configs/styles/*.yaml）")
+        node[keys[-1]] = _parse_scalar(val)
+
+
+@app.command("render-one")
+def render_one(
+    task_id: str = typer.Argument(..., help="已有任务 ID（读取其 storyboard.json）"),
+    scene: str = typer.Argument(..., help="场景编号，如 3 / 03 / scene_03"),
+    out: Path | None = typer.Option(
+        None, "--out", help="输出 PNG 路径（默认 data/runs/<task_id>/preview/scene_XX.png）"),
+    set_overrides: list[str] | None = typer.Option(
+        None, "--set", help="覆盖 style 键（点路径），如 colors.background=#0B1020，可多次"),
+    profile: str | None = typer.Option(
+        None, "--profile", "-p", help="覆盖任务记录的 profile（默认自动读取）"),
+) -> None:
+    """单镜头预览：秒级渲染一张卡片 PNG（不触发 LLM/TTS/合成）。"""
+    from .stages.s6_compose import CardRenderer
+
+    task_dir = PROJECT_ROOT / "data" / "runs" / task_id
+    sb_file = task_dir / "storyboard.json"
+    if not sb_file.exists():
+        typer.secho(f"错误：任务 {task_id} 没有 storyboard.json，请先运行生成（quant-cast run ...）",
+                    fg=typer.colors.RED)
+        raise typer.Exit(1)
+    storyboard = Storyboard.model_validate_json(sb_file.read_text(encoding="utf-8"))
+
+    m = re.search(r"\d+", scene)
+    if not m:
+        typer.secho(f"错误：无法从「{scene}」解析场景编号", fg=typer.colors.RED)
+        raise typer.Exit(1)
+    sid = int(m.group())
+    matches = [s for s in storyboard.scenes if s.id == sid]
+    if not matches:
+        ids = ", ".join(str(s.id) for s in storyboard.scenes)
+        typer.secho(f"错误：分镜中不存在场景 {sid}（可用：{ids}）", fg=typer.colors.RED)
+        raise typer.Exit(1)
+
+    config = load_config(profile or _load_task_profile(task_id))
+    style = config.raw.setdefault("style_data", {})
+    if set_overrides:
+        _apply_style_overrides(style, list(set_overrides))
+
+    out_path = out or task_dir / "preview" / f"scene_{sid:02d}.png"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        renderer = CardRenderer(style, config.raw["video"]["width"],
+                                config.raw["video"]["height"],
+                                corner_badge=str(config.profile.get("corner_badge", "")))
+        renderer.render(matches[0], out_path,
+                        progress=(storyboard.scenes.index(matches[0]) + 1,
+                                  len(storyboard.scenes)))
+    except Exception as exc:  # noqa: BLE001 - 常见为缺中文字体，给出友好提示
+        typer.secho(f"渲染失败：{exc}", fg=typer.colors.RED)
+        raise typer.Exit(1)
+    typer.echo(f"已渲染: {out_path}")
 
 
 @app.command("profiles")

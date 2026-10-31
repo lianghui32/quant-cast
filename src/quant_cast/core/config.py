@@ -17,7 +17,8 @@ _ENV_PATTERN = re.compile(r"\$\{(\w+)(?::([^}]*))?\}")
 def _expand_env(value: Any) -> Any:
     if isinstance(value, str):
         def _sub(m: re.Match) -> str:
-            return os.environ.get(m.group(1), m.group(2) or "")
+            # 环境变量"存在但为空"视同未设置，回退默认值（如 .env 里的空 BGM_PATH=）
+            return os.environ.get(m.group(1)) or m.group(2) or ""
         return _ENV_PATTERN.sub(_sub, value)
     if isinstance(value, dict):
         return {k: _expand_env(v) for k, v in value.items()}

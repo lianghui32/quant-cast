@@ -31,8 +31,8 @@ avatar:
   heygen_api_key: ${HEYGEN_API_KEY:}
 
 bgm:
-  path: ${BGM_PATH:}      # 背景音乐文件路径（留空则不启用；人声出现时自动闪避压低）
-  volume: 0.35            # BGM 混合音量（相对人声）
+  path: ${BGM_PATH:assets/bgm/ambient_pad.m4a}  # 内置免版权氛围垫乐（程序合成，无第三方版权）；留空则不启用
+  volume: 0.2            # BGM 混合音量（相对人声），垫乐宜轻不宜抢
 
 video:
   width: 1080

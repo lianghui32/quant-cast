@@ -111,6 +111,29 @@ code_path, result_path = sys.argv[1], sys.argv[2]
 fig_dir = os.path.join(os.path.dirname(result_path), "figures")
 os.makedirs(fig_dir, exist_ok=True)
 
+# 图表主题化：注入风格配色作为 rcParams 默认值（用户代码显式设置仍以用户为准）
+theme = json.loads(r"""__THEME_JSON__""")
+if theme:
+    from matplotlib import cycler as _cycler
+    plt.rcParams.update({
+        "figure.facecolor": theme["figure_facecolor"],
+        "savefig.facecolor": theme["figure_facecolor"],
+        "axes.facecolor": theme["axes_facecolor"],
+        "text.color": theme["text"],
+        "axes.labelcolor": theme["text"],
+        "xtick.color": theme["subtext"],
+        "ytick.color": theme["subtext"],
+        "axes.edgecolor": theme["grid"],
+        "grid.color": theme["grid"],
+        "grid.alpha": 0.35,
+        "axes.grid": True,
+        "axes.prop_cycle": _cycler("color", theme["series"]),
+        "font.size": theme["base_size"],
+        "legend.framealpha": 0.0,
+        "legend.edgecolor": theme["grid"],
+        "axes.unicode_minus": False,
+    })
+
 out_buf, err_buf = io.StringIO(), io.StringIO()
 sys.stdout, sys.stderr = out_buf, err_buf
 exit_code = 0
@@ -161,13 +184,38 @@ def _extract_title_from_code(code: str, fallback: str) -> str:
     return fallback
 
 
+def chart_theme(style: dict) -> dict:
+    """从风格配置提取图表主题：暗色卡片上的图表不再默认白底刺眼。
+
+    figure 底色取风格 background、axes 取 panel（直接填充而非透明，
+    避免 RGBA→RGB 粘贴时透明区变黑块）；只生成 rcParams 默认值，
+    用户代码显式设置的样式仍以用户为准。
+    """
+    colors = style.get("colors", {})
+    if not colors.get("background"):
+        return {}
+    series = [c for k in ("primary", "accent", "warning", "subtext")
+              if (c := colors.get(k))]
+    return {
+        "figure_facecolor": colors["background"],
+        "axes_facecolor": colors.get("panel") or colors["background"],
+        "text": colors.get("text", "#E8EEF7"),
+        "subtext": colors.get("subtext", "#8FA0B8"),
+        "grid": colors.get("subtext", "#8FA0B8"),
+        "series": series or ["#4C9EFF"],
+        "base_size": 13,
+    }
+
+
 def run_python_code(code: str, work_dir: Path, timeout: int = 30,
-                    cwd: Path | None = None) -> CodeResult:
+                    cwd: Path | None = None,
+                    theme: dict | None = None) -> CodeResult:
     """在独立子进程沙箱运行用户代码，捕获 stdout/stderr 与 matplotlib 图表。
 
     安全边界：子进程隔离 + 超时 + 输出/图表数量截断；任何失败都不抛异常，
     以 exit_code / stderr 形式落进 CodeResult，保证流水线始终可继续。
     cwd 指定子进程工作目录（默认 work_dir）；代码中的相对路径（如数据集）据此解析。
+    theme 为风格图表主题（chart_theme 产出），经占位符注入 runner 模板。
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     code_path = work_dir / "user_script.py"
@@ -176,16 +224,22 @@ def run_python_code(code: str, work_dir: Path, timeout: int = 30,
     fig_dir.mkdir(exist_ok=True)
     result_path = work_dir / "_result.json"
     runner_path = work_dir / "_runner.py"
-    runner_path.write_text(_RUNNER_TEMPLATE, encoding="utf-8")
+    runner_path.write_text(
+        _RUNNER_TEMPLATE.replace("__THEME_JSON__",
+                                 json.dumps(theme or {}, ensure_ascii=False)),
+        encoding="utf-8")
 
     env = dict(os.environ)
     env.setdefault("MPLBACKEND", "Agg")
 
-    run_cwd = cwd or work_dir
+    # 子进程 cwd 会切到 run_cwd，路径必须先转绝对，否则相对路径全部失配
+    # 且 runner 找不到文件时不会写 _result.json，错误将被静默吞掉
+    run_cwd = (cwd or work_dir).resolve()
     stdout, stderr, exit_code, figures = "", "", 0, []
     try:
         subprocess.run(
-            [sys.executable, str(runner_path), str(code_path), str(result_path)],
+            [sys.executable, str(runner_path.resolve()), str(code_path.resolve()),
+             str(result_path.resolve())],
             cwd=str(run_cwd), env=env, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -207,14 +261,14 @@ def run_python_code(code: str, work_dir: Path, timeout: int = 30,
 
 
 def parse_code_file(text: str, source_path: Path, task_dir: Path,
-                    timeout: int = 30) -> CodeResult:
+                    timeout: int = 30, theme: dict | None = None) -> CodeResult:
     """解析 .py 源码：提取标题 → 沙箱运行 → 组装 CodeResult。
 
     子进程工作目录设为代码文件所在目录，使代码中的相对路径（如同目录数据集）
     按用户直觉解析，便于复用数据文件。
     """
     result = run_python_code(text, task_dir / "code_exec", timeout=timeout,
-                             cwd=source_path.parent)
+                             cwd=source_path.parent, theme=theme)
     result.title = _extract_title_from_code(text, source_path.stem)
     result.source_path = str(source_path)
     return result
@@ -228,7 +282,8 @@ def run(ctx: Context) -> None:
 
     if parser == "code_file":
         timeout = int(ctx.config.profile.get("runtime", {}).get("timeout", 30))
-        result = parse_code_file(text, ctx.input_path, ctx.task_dir, timeout=timeout)
+        result = parse_code_file(text, ctx.input_path, ctx.task_dir, timeout=timeout,
+                                 theme=chart_theme(ctx.config.style))
         ctx.save_json_artifact("code_result.json", result)
         ctx.logger.info("代码运行完成：退出码 %d，stdout %d 字，图表 %d 张",
                         result.exit_code, len(result.stdout), len(result.figures))

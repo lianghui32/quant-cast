@@ -63,3 +63,171 @@ def test_illustration_without_image_falls_back_to_panel(tmp_path):
     out = tmp_path / "card.png"
     renderer.render(scene, out)
     assert out.exists() and out.stat().st_size > 0
+
+
+def test_mixed_text_run_splitting():
+    """等宽字体 CJK 回退：混排文本按字符类别正确切分（含全角标点）。"""
+    assert CardRenderer._runs_by_font("最终值: 91.85\n20日收益: -3.38%") == [
+        (True, "最终值"), (False, ": 91.85\n20"),
+        (True, "日收益"), (False, ": -3.38%"),
+    ]
+    assert CardRenderer._is_cjk("中") and CardRenderer._is_cjk("：")
+    assert not CardRenderer._is_cjk("A") and not CardRenderer._is_cjk("9")
+
+
+def test_code_output_mixed_font_render(tmp_path):
+    """回归：运行结果卡混排文本用回退字体绘制，不再出现等宽字体豆腐块。"""
+    from PIL import Image
+
+    renderer = _renderer()
+    scene = Scene(id=1, type=SceneType.CODE_OUTPUT,
+                  visual=SceneVisual(heading="回测结果",
+                                     output_text="最终值: 91.85\n20日收益: -3.38%"))
+    out = tmp_path / "card.png"
+    renderer.render(scene, out)
+
+    cfg = load_config("quant_sci").style["colors"]
+    text_rgb = np.array([int(cfg["text"][i:i + 2], 16) for i in (1, 3, 5)])
+    card = np.asarray(Image.open(out).convert("RGB")).astype(int)
+    # 正文色像素大量出现，说明混排文本（含 CJK）确实被绘制
+    hits = int((np.abs(card - text_rgb).sum(axis=-1) <= 12).sum())
+    assert hits > 200
+
+
+def test_code_card_cjk_comment_render(tmp_path):
+    """回归：代码卡中文注释同样走 CJK 回退，宽度计量不溢出面板。"""
+    renderer = _renderer()
+    long_comment = "# " + "这是一段很长的中文注释" * 4
+    scene = Scene(id=1, type=SceneType.CODE,
+                  visual=SceneVisual(code=f"value = 42  {long_comment}",
+                                     language="python"))
+    out = tmp_path / "card.png"
+    renderer.render(scene, out)
+    assert out.exists() and out.stat().st_size > 0
+
+
+def _rgb(h: str) -> tuple[int, int, int]:
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def test_chart_theme_from_style():
+    """图表主题化：从风格配置正确提取深色主题参数。"""
+    from quant_cast.stages.s1_parse import chart_theme
+
+    cfg = load_config("quant_sci")
+    theme = chart_theme(cfg.style)
+    assert theme["figure_facecolor"] == cfg.style["colors"]["background"]
+    assert theme["series"][0] == cfg.style["colors"]["primary"]
+    assert chart_theme({}) == {}  # 无配色配置时返回空，runner 跳过注入
+
+
+def test_runner_chart_theme_dark(tmp_path):
+    """回归：沙箱成图底色应为风格背景色，不再默认白底刺眼。"""
+    from PIL import Image
+
+    from quant_cast.stages.s1_parse import chart_theme, run_python_code
+
+    cfg = load_config("quant_sci")
+    code = ("import matplotlib.pyplot as plt\n"
+            "plt.plot([1, 2, 3], [2, 4, 9], label='m')\n")
+    res = run_python_code(code, tmp_path, theme=chart_theme(cfg.style))
+    assert res.exit_code == 0, res.stderr
+    assert res.figures, "应捕获到图表"
+    px = Image.open(res.figures[0]).convert("RGB").getpixel((2, 2))
+    assert px == _rgb(cfg.style["colors"]["background"])
+
+
+def test_chart_white_image_gets_backdrop(tmp_path):
+    """回归：白底图表贴上暗色卡片时，应有深色圆角衬底避免风格断裂。"""
+    from PIL import Image
+
+    renderer = _renderer()
+    src = tmp_path / "white_chart.png"
+    Image.new("RGB", (500, 360), (255, 255, 255)).save(src)
+    scene = Scene(id=1, type=SceneType.CHART,
+                  visual=SceneVisual(caption="策略收益", image_path=str(src)))
+    out = tmp_path / "card.png"
+    renderer.render(scene, out)
+
+    colors = load_config("quant_sci").style["colors"]
+    row = np.asarray(Image.open(out).convert("RGB"))[700]  # 穿过图片中带的水平线
+    assert tuple(row[92]) == _rgb(colors["panel"])       # 图片左缘外 18px 内是衬底
+    assert tuple(row[300]) == (255, 255, 255)            # 图片本体是白色
+    # 衬底之外仍是卡片背景（渐变底：暗色即可，不再精确等于纯色 background）
+    assert max(row[50]) < 80
+
+
+def test_new_card_gradient_and_progress_dots(tmp_path):
+    """P0-C：渐变底 + 顶部品牌条 + 底部进度点（当前镜头 accent 高亮）。"""
+    from PIL import Image
+
+    renderer = _renderer()
+    colors = load_config("quant_sci").style["colors"]
+    scene = Scene(id=2, type=SceneType.TEXT_CARD,
+                  visual=SceneVisual(heading="布局升级", body="渐变底与进度点验证"))
+    out = tmp_path / "card.png"
+    renderer.render(scene, out, progress=(2, 5))
+
+    card = np.asarray(Image.open(out).convert("RGB")).astype(int)
+    assert tuple(card[2, 10]) == _rgb(colors["primary"])          # 顶部品牌条
+    top, bottom = card[40, 10], card[1150, 10]
+    assert sum(top) < sum(bottom)                                  # 渐变：下方更接近 panel
+    dot_x, dot_y = (720 - 4 * 22) // 2 + 22, 1280 - 52             # 第 2 个进度点
+    assert tuple(card[dot_y, dot_x]) == _rgb(colors["accent"])     # 当前镜头高亮
+
+
+def test_text_card_body_in_panel(tmp_path):
+    """P0-C：正文收入 panel 圆角面板，文字确实绘制在面板内。"""
+    from PIL import Image
+
+    renderer = _renderer()
+    colors = load_config("quant_sci").style["colors"]
+    scene = Scene(id=1, type=SceneType.TEXT_CARD,
+                  visual=SceneVisual(heading="什么是动量因子",
+                                     body="过去一段时间涨得好的股票，在未来短期内往往继续表现强势。"))
+    out = tmp_path / "card.png"
+    renderer.render(scene, out)
+    card = np.asarray(Image.open(out).convert("RGB")).astype(int)
+
+    panel_px = np.array(_rgb(colors["panel"]))
+    panel_hits = int((np.abs(card - panel_px).sum(axis=-1) <= 6).sum())
+    assert panel_hits > 5000                                       # 面板确实存在
+
+    text_px = np.array(_rgb(colors["text"]))
+    text_hits = int((np.abs(card - text_px).sum(axis=-1) <= 12).sum())
+    assert text_hits > 200                                         # 正文绘制在面板上
+
+
+def test_kenburns_filter_modes():
+    """P0-D：Ken Burns 按 id 交替运动、1.15x 超采样落回原尺寸、短镜头不启用。"""
+    from quant_cast.stages.s6_compose import _kenburns_filter as kb
+
+    zoom_in = kb(0, 90, 720, 1280, 30)
+    assert zoom_in and "scale=828:1472" in zoom_in and "s=720x1280" in zoom_in
+    assert "zoompan=" in zoom_in and "1+0.060*" in zoom_in         # zoom-in 从 1.0 起
+    assert kb(1, 90, 720, 1280, 30) != zoom_in                     # 运动方向交替
+    assert "(iw-ow)*" in kb(2, 90, 720, 1280, 30)                  # 平移模式
+    assert kb(0, 6, 720, 1280, 30) is None                         # 短镜头不启用
+
+
+def test_xfade_graph_offsets():
+    """P0-D：xfade 接点偏移与总时长数学正确，音轨 acrossfade 同步。"""
+    from quant_cast.stages.s6_compose import _xfade_graph
+
+    graph, total = _xfade_graph([3.0, 4.0, 5.0], 0.4)
+    assert "offset=2.600" in graph and "offset=6.200" in graph
+    assert graph.count("xfade=") == 2 and graph.count("acrossfade") == 2
+    assert graph.endswith("[aout]")
+    assert abs(total - 11.2) < 1e-6
+
+
+def test_default_bgm_asset_available():
+    """P0-E：base.yaml 默认启用 BGM，内置免版权资产随仓库存在且可按项目根解析。"""
+    from quant_cast.core.config import load_config
+    from quant_cast.stages.s6_compose import PROJECT_ROOT
+
+    cfg = load_config("quant_sci")
+    rel = cfg["bgm"]["path"]
+    assert rel, "默认配置应指向内置 BGM"
+    assert (PROJECT_ROOT / rel).exists(), f"BGM 资产缺失: {rel}"
+    assert float(cfg["bgm"]["volume"]) <= 0.3, "垫乐音量宜轻，不应抢人声"
