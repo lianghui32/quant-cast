@@ -79,7 +79,7 @@ class AppConfig:
 
 
 def load_config(profile: str = "quant_sci") -> AppConfig:
-    load_dotenv(PROJECT_ROOT / ".env")
+    load_dotenv(PROJECT_ROOT / ".env", override=True)
     base = _load_yaml(PROJECT_ROOT / "configs" / "base.yaml")
     profile_data = _load_yaml(PROJECT_ROOT / "configs" / "profiles" / f"{profile}.yaml")
     style_name = profile_data.get("style", "quant_dark")

@@ -23,6 +23,7 @@ from __future__ import annotations
 import copy
 import json
 import mimetypes
+import re
 import threading
 import time
 from datetime import datetime
@@ -148,6 +149,11 @@ class ResumeRequest(BaseModel):
     from_stage: str | None = None
     renderer: str | None = None
     overrides: dict | None = None
+
+
+class SaveEnvRequest(BaseModel):
+    """保存到全局 .env 的字段（仅白名单内字段会被接受，其余忽略）。"""
+    values: dict[str, str] = {}
 
 
 # ---------------- 配置覆盖 ----------------
@@ -405,6 +411,49 @@ def submit_video(req: SubmitRequest) -> dict:
     return {"task_id": task_id, "status": "queued"}
 
 
+# ---------------- 全局 .env 持久化 ----------------
+_SAVE_ENV_ALLOW = {
+    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TTS_VOICE",
+    "COMFYUI_URL", "DASHSCOPE_API_KEY", "HEYGEN_API_KEY", "BGM_PATH",
+}
+
+
+def _quote_env(v: str) -> str:
+    """含空格/注释符/引号/等号的值用双引号包裹，避免破坏 .env 解析。"""
+    if re.search(r'[\s#"\'=]', v):
+        return '"' + v.replace('"', '\\"') + '"'
+    return v
+
+
+@app.post("/save-env", status_code=200)
+def save_env(req: SaveEnvRequest) -> dict:
+    """把前端高级配置里的密钥/路径持久化进全局 .env。
+
+    仅接受白名单字段；保留原文件的注释与其它行；同名行原地更新，新字段追加到末尾。
+    保存后对后续提交的任务立即生效（load_config 以 override=True 读取 .env）。
+    """
+    values = {k: str(v).strip() for k, v in (req.values or {}).items() if k in _SAVE_ENV_ALLOW}
+    values = {k: v for k, v in values.items() if v}
+    if not values:
+        raise HTTPException(400, "无可保存的白名单字段（请先在高级配置填写 Key / 路径）")
+    path = PROJECT_ROOT / ".env"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", line)
+        if m and m.group(1) in values:
+            seen.add(m.group(1))
+            out.append(f"{m.group(1)}={_quote_env(values[m.group(1)])}")
+        else:
+            out.append(line)
+    for k, v in values.items():
+        if k not in seen:
+            out.append(f"{k}={_quote_env(v)}")
+    path.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
+    return {"ok": True, "saved": list(values.keys())}
+
+
 @app.post("/tasks/{task_id}/resume", status_code=202)
 def resume_task(task_id: str, req: ResumeRequest) -> dict:
     task = _get_task(task_id)
@@ -565,10 +614,12 @@ def list_samples() -> dict:
 def get_config(profile: str = "quant_sci") -> dict:
     """返回指定 profile 的完整配置树，供前端渲染可覆盖的表单。
 
-    敏感字段（api_key 等）的值会被抹空并列入 ``secrets``，前端留空即表示不修改。
+    敏感字段（api_key 等）的值会被抹空并列入 ``secrets``，前端留空即表示不修改；
+    ``secrets_set`` 额外给出当前【已真正配置】的密钥路径，供前端显示"已配置"状态（不暴露明文）。
     """
     raw = copy.deepcopy(load_config(profile).raw)
     secrets: list[str] = []
+    secrets_set: list[str] = []
 
     def _walk(node: dict, prefix: str) -> None:
         for k, v in list(node.items()):
@@ -576,12 +627,14 @@ def get_config(profile: str = "quant_sci") -> dict:
             if isinstance(v, dict):
                 _walk(v, f"{path}.")
             elif _is_secret(path):
-                # 无论是否已配置都按密钥处理：值一律抹空，前端留空即表示不修改
-                node[k] = ""
+                # 仅当原始值非空时标记为已配置（不暴露明文）
+                if isinstance(v, str) and v.strip():
+                    secrets_set.append(path)
+                node[k] = ""  # 值一律抹空，前端留空即表示不修改
                 secrets.append(path)
 
     _walk(raw, "")
-    return {"profile": profile, "config": raw, "secrets": secrets}
+    return {"profile": profile, "config": raw, "secrets": secrets, "secrets_set": secrets_set}
 
 
 @app.get("/defaults")

@@ -85,6 +85,68 @@ def local_storyboard(article: ArticleDoc, script: str, disclaimer: str,
                       hashtags=["量化交易", "Python", "科普"], scenes=scenes)
 
 
+# ---------- 小说 / 网文：本地降级构建器（无 key 时保持叙事文风，不串成科普味） ----------
+
+_DIALOGUE_RE = re.compile(r"^\s*([^：:]{1,10})[：:]\s*(.+)$")
+
+
+def local_novel_script(article: ArticleDoc, max_chars: int) -> str:
+    sentences = [f"{article.title}。这一章，我们慢慢讲。"]
+    for b in article.blocks:
+        if b.type == BlockType.PARAGRAPH:
+            sentences.append(_truncate(b.text, 90))
+        if sum(len(s) for s in sentences) > max_chars * 0.8:
+            break
+    sentences.append("欲知后事如何，点个关注，下集见。")
+    script = "".join(sentences)
+    return _truncate(script, max_chars) if len(script) > max_chars else script
+
+
+def local_novel_storyboard(article: ArticleDoc, script: str,
+                           cover_illustration: bool = False) -> Storyboard:
+    scenes: list[Scene] = []
+
+    def add(type_: SceneType, visual: SceneVisual) -> Scene:
+        sc = Scene(id=len(scenes) + 1, type=type_, narration="", visual=visual)
+        scenes.append(sc)
+        return sc
+
+    add(SceneType.HOOK_TEXT, SceneVisual(text=_truncate(article.title, 24)))
+    if cover_illustration:
+        add(SceneType.ILLUSTRATION,
+            SceneVisual(prompt=f"{article.title}，电影感小说插画，深色调，氛围光影，无文字"))
+
+    for b in article.blocks:
+        if b.type != BlockType.PARAGRAPH or len(scenes) >= 12:
+            continue
+        text = b.text
+        messages = [{"speaker": m.group(1), "text": m.group(2), "side": "left"}
+                    for line in text.splitlines()
+                    if (m := _DIALOGUE_RE.match(line))]
+        # 对话占比过半则做成聊天框卡，否则做叙事文字卡
+        if messages and len(messages) >= max(1, len(text.splitlines()) // 2):
+            add(SceneType.CHAT_DIALOGUE,
+                SceneVisual(heading=_truncate(article.title, 10), messages=messages))
+        else:
+            add(SceneType.TEXT_CARD,
+                SceneVisual(heading=_truncate(article.title, 10), body=_truncate(text, 90)))
+
+    add(SceneType.CTA_END, SceneVisual(text="下集见，点个关注不迷路"))
+
+    sentences = _split_sentences(script)
+    if sentences:
+        scenes[0].narration = sentences[0]
+        scenes[-1].narration = sentences[-1] if len(sentences) > 1 else ""
+        middle = sentences[1:-1] if len(sentences) > 2 else []
+        targets = scenes[1:-1]
+        if targets and middle:
+            per = max(1, (len(middle) + len(targets) - 1) // len(targets))
+            for i, sc in enumerate(targets):
+                sc.narration = "".join(middle[i * per:(i + 1) * per])
+    return Storyboard(title=_truncate(article.title, 20),
+                      hashtags=["小说", "短视频", "追更"], scenes=scenes)
+
+
 # ---------- 电商带货：本地降级构建器 ----------
 
 def local_ecom_script(product: ProductInfo, max_chars: int, disclaimer: str) -> str:
@@ -275,15 +337,22 @@ def run(ctx: Context) -> None:
         ctx.logger.info("脚本由 LLM 生成（%d 字）", len(script))
     except Exception as exc:  # noqa: BLE001 - 明确降级策略
         ctx.logger.warning("LLM 脚本不可用（%s），使用本地降级构建", exc)
-        script = local_script(article, max_chars, disclaimer)
+        script = (local_novel_script(article, max_chars)
+                  if cfg.profile_name == "novel"
+                  else local_script(article, max_chars, disclaimer))
 
     try:
         storyboard = llm_storyboard(ctx, article, script)
         ctx.logger.info("分镜由 LLM 生成（%d 个镜头）", len(storyboard.scenes))
     except Exception as exc:  # noqa: BLE001
         ctx.logger.warning("LLM 分镜不可用（%s），使用本地降级构建", exc)
-        storyboard = local_storyboard(article, script, disclaimer,
-                                      cover_illustration=bool(cfg.profile.get("cover_illustration")))
+        if cfg.profile_name == "novel":
+            storyboard = local_novel_storyboard(
+                article, script,
+                cover_illustration=bool(cfg.profile.get("cover_illustration")))
+        else:
+            storyboard = local_storyboard(article, script, disclaimer,
+                                          cover_illustration=bool(cfg.profile.get("cover_illustration")))
 
     (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
     ctx.save_json_artifact("storyboard.json", storyboard)

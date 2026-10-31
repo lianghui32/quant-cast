@@ -284,6 +284,7 @@
     <form id="submitForm">
       <label>内容 Profile</label>
       <select id="profile"></select>
+      <div class="hint" id="profileHint"></div>
 
       <label>输入方式</label>
       <div class="radio-group" id="modeGroup">
@@ -291,10 +292,14 @@
         <label><input type="radio" name="mode" value="sample">选择示例</label>
         <label><input type="radio" name="mode" value="file">上传文件</label>
       </div>
+      <div class="hint">输入方式：<b>粘贴文本</b> 直接粘内容；<b>选择示例</b> 用内置样例；<b>上传文件</b> 选本地 .md/.json/.txt。需要一次出多段视频时，在下方勾选「批量模式」（多段用单独一行 <code>-----</code> 分隔）。</div>
 
       <div id="textBlock">
         <label>文章内容（Markdown）或商品卡（JSON）</label>
         <textarea id="inputText" placeholder="粘贴 Markdown 文章或商品卡 JSON……"></textarea>
+        <label style="display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);margin-top:6px">
+          <input type="checkbox" id="batchMode"> 批量模式：多段用单独一行 <code>-----</code> 分隔，提交后逐段生成多个任务
+        </label>
       </div>
       <div id="sampleBlock" hidden>
         <label>示例文章 / 商品卡</label>
@@ -388,6 +393,8 @@
     <div class="modal-body" id="cfgBody"><div class="empty">加载中…</div></div>
     <div class="modal-foot">
       <span class="hint">覆盖仅对本次任务生效，不修改 configs/ 文件；留空表示沿用默认值。密钥类字段已脱敏，填写后才会提交。</span>
+      <div class="spacer"></div>
+      <button class="ghost-btn btn-sm" id="saveEnvBtn" style="margin-right:8px">💾 保存到 .env</button>
       <button class="btn btn-sm" id="cfgDoneBtn">完成</button>
     </div>
   </div>
@@ -440,6 +447,7 @@ let currentFilter = "all";
 let cachedRuns = [];
 let cfgOriginal = {};      // /config 返回的（已脱敏）原始配置
 let cfgSecrets = new Set();
+let cfgSecretsSet = new Set();   // 后端标记的"当前已真正配置"的密钥路径
 let cfgProfile = null;
 
 /* ---------------- 基础工具 ---------------- */
@@ -485,6 +493,16 @@ function isColorField(path, value) {
 }
 
 /* ---------------- 元信息 ---------------- */
+const PROFILE_DESC = {
+  quant_sci: "量化科普：Markdown 文章 → 科普短视频（公式/代码卡 + AI 配图封面）。",
+  ecom_selling: "电商带货：商品卡 JSON → 带货口播（广告法合规 + 价格校验，可数字人口播开场）。",
+  creator_story: "人设故事：个人经历 → 聊天/弹窗/金句卡混剪（含演绎声明合规三件套）。",
+  novel: "小说/网文：章节叙事 → 文字卡 + AI 氛围配图 + 对话气泡（追更引导，无 key 也能跑）。",
+};
+function updateProfileHint() {
+  const p = document.getElementById("profile").value;
+  document.getElementById("profileHint").textContent = PROFILE_DESC[p] || "";
+}
 async function loadMeta() {
   const [profiles, samples] = await Promise.all([api("/profiles"), api("/samples")]);
   document.getElementById("profile").innerHTML =
@@ -492,6 +510,7 @@ async function loadMeta() {
   document.getElementById("sample").innerHTML = samples.samples.length
     ? samples.samples.map(s => `<option value="${s.path}">${s.name}</option>`).join("")
     : `<option value="">（暂无示例）</option>`;
+  updateProfileHint();
 }
 
 async function loadConfigEditor(profile) {
@@ -499,6 +518,7 @@ async function loadConfigEditor(profile) {
   const data = await api(`/config?profile=${encodeURIComponent(profile)}`);
   cfgOriginal = data.config || {};
   cfgSecrets = new Set(data.secrets || []);
+  cfgSecretsSet = new Set(data.secrets_set || []);
   renderConfigEditor();
   // 渲染器默认值同步
   const def = getPath(cfgOriginal, "video.renderer");
@@ -541,7 +561,8 @@ function renderCfgLeaf(key, value, path) {
   const id = "cfg_" + path.replace(/\./g, "__");
   const secret = cfgSecrets.has(path);
   const label = keyLabel(key);
-  const hint = secret ? "已配置，留空表示不修改"
+  const hint = secret
+    ? (cfgSecretsSet.has(path) ? "✅ 已配置，留空表示不修改" : "未配置（留空即可）")
     : (value === "" || value == null ? "留空" : "默认：" + fmtVal(value));
   let cls = "cfg-leaf";
 
@@ -622,6 +643,41 @@ function refreshCfgMarks() {
   dot.hidden = !n; dot.textContent = n;
 }
 function resetCfg() { renderConfigEditor(); toast("已恢复默认配置"); }
+
+/* 把高级配置里对应字段的当前值映射为 .env 变量名 */
+const ENV_MAP = {
+  "llm.api_key": "LLM_API_KEY",
+  "llm.base_url": "LLM_BASE_URL",
+  "llm.model": "LLM_MODEL",
+  "tts.voice": "TTS_VOICE",
+  "image.comfyui_url": "COMFYUI_URL",
+  "image.dashscope_api_key": "DASHSCOPE_API_KEY",
+  "avatar.heygen_api_key": "HEYGEN_API_KEY",
+  "bgm.path": "BGM_PATH",
+};
+async function saveEnv() {
+  const values = {};
+  for (const [path, env] of Object.entries(ENV_MAP)) {
+    const el = document.querySelector(`#cfgBody [data-path="${path}"]`);
+    if (!el) continue;
+    const v = (el.value ?? "").trim();
+    if (!v) continue;                                          // 留空 = 保留原 .env，不写入
+    if (v === String(getPath(cfgOriginal, path) ?? "")) continue;  // 与已加载配置相同则不写，避免把默认值误写覆盖
+    values[env] = v;
+  }
+  if (!Object.keys(values).length)
+    return toast("没有可保存的改动项（先在高级配置里改动 Key / 路径，再点保存）");
+  const btn = document.getElementById("saveEnvBtn");
+  btn.disabled = true; const old = btn.textContent; btn.textContent = "保存中…";
+  try {
+    const r = await api("/save-env", { method: "POST", body: JSON.stringify({ values }) });
+    toast(`已写入 .env（${r.saved.join(", ")}），后续任务默认生效`);
+  } catch (err) {
+    toast("保存失败：" + err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+}
 
 /* ---------------- 列表 ---------------- */
 async function loadRuns() {
@@ -809,9 +865,29 @@ async function handleSubmit(e) {
   };
   const over = collectCfg();
   if (countLeaves(over)) payload.overrides = over;
+  const btn = document.getElementById("submitBtn");
   if (mode === "text") {
     const text = document.getElementById("inputText").value.trim();
     if (!text) return toast("请先粘贴文章内容");
+    if (document.getElementById("batchMode").checked) {
+      const chunks = text.split(/^\s*-{5,}\s*$/m).map(s => s.trim()).filter(Boolean);
+      if (!chunks.length) return toast("未检测到可提交的内容段");
+      btn.disabled = true;
+      let done = 0, ok = 0;
+      for (const c of chunks) {
+        try {
+          const r = await api("/videos", { method: "POST",
+            body: JSON.stringify({ ...payload, input_text: c }) });
+          ok++; toast(`已提交 ${r.task_id}`);
+        } catch (err) { toast("单段提交失败：" + err.message); }
+        done++; btn.textContent = `批量提交中 ${done}/${chunks.length}`;
+      }
+      btn.disabled = false; btn.textContent = "开始生成";
+      document.getElementById("inputText").value = "";
+      await loadRuns();
+      toast(`批量完成：${ok}/${chunks.length} 成功，可在「批量生产报告」查看`);
+      return;
+    }
     payload.input_text = text;
   } else if (mode === "sample") {
     const path = document.getElementById("sample").value;
@@ -821,7 +897,6 @@ async function handleSubmit(e) {
     if (!fileText) return toast("请先选择文件");
     payload.input_text = fileText;
   }
-  const btn = document.getElementById("submitBtn");
   btn.disabled = true; btn.textContent = "提交中…";
   try {
     const r = await api("/videos", { method: "POST", body: JSON.stringify(payload) });
@@ -909,11 +984,13 @@ document.getElementById("filterChips").addEventListener("click", (e) => {
   renderList();
 });
 document.getElementById("profile").addEventListener("change", (e) => {
+  updateProfileHint();
   loadConfigEditor(e.target.value).catch(err => toast("配置加载失败：" + err.message));
 });
 document.getElementById("openCfgBtn").addEventListener("click", () => {
   document.getElementById("cfgModal").hidden = false;
 });
+document.getElementById("saveEnvBtn").addEventListener("click", saveEnv);
 document.getElementById("cfgCloseBtn").addEventListener("click", () => {
   document.getElementById("cfgModal").hidden = true;
 });

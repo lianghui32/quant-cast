@@ -1,0 +1,19 @@
+# 小说 / 网文 Profile：章节叙事 → 文字卡 + AI 氛围配图 + 对话气泡 + 金句卡 混剪短视频
+# 复用 markdown_article 解析器；prompt 包与镜头类型按叙事小说调校，零业务代码改动
+profile: novel
+parser: markdown_article
+prompt_pack: novel
+style: quant_dark
+voices:
+  narrator: zh-CN-YunxiNeural
+scene_types: [hook_text, illustration, text_card, chat_dialogue, split_screen, quote_card, cta_end]
+cover_illustration: true          # 章节封面走 AI 配图（无 key 时自动降级占位图）
+qc_rules: [sensitive_words]
+script:
+  max_narration_chars: 400         # 单集约 80-90 秒口播
+  hook_hint: "抖音推文节奏：前 3 秒强钩子（身份反差 / 未解悬念 / 情绪冲突，如'嫁入豪门第七天，我发现了婆婆的秘密'），中间短句快切不拖沓，章末必留强钩子引导关注追更"
+qc:
+  # 小说默认不强加金融/演绎声明；仅做基础敏感词巡检，可按题材自行增删
+  require_disclaimer: false
+  require_drama_notice: false
+  sensitive_words: ["代写", "枪手", "刷量", "水军", "付费解锁", "涉黄", "涉政"]
