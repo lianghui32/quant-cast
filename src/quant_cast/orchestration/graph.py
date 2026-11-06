@@ -16,6 +16,7 @@ from langgraph.types import Command, interrupt
 
 from ..core.config import PROJECT_ROOT, load_config
 from ..core.pipeline import make_context
+from ..core.runner import execute_stage
 from ..stages import REGISTRY
 
 
@@ -30,12 +31,16 @@ class WorkflowState(TypedDict, total=False):
 
 
 def _make_node(stage_name: str):
-    """把某个 stage 函数包装成图节点。"""
+    """把某个 stage 函数包装成图节点。
+
+    与线性 Pipeline 共用 execute_stage，因此 run-graph 同样具备能力门禁、
+    Context Signal、EditCommand 事务与失败记录，不再出现行为分叉。
+    """
     def node(state: WorkflowState) -> dict:
         cfg = load_config(state["profile"])
         input_path = Path(state["input_path"]) if state.get("input_path") else None
         ctx = make_context(cfg, state["task_id"], input_path)
-        REGISTRY[stage_name](ctx)
+        execute_stage(ctx, stage_name, REGISTRY[stage_name])
         return {}
     node.__name__ = stage_name
     return node
@@ -46,7 +51,7 @@ def qc_node(state: WorkflowState) -> dict:
     cfg = load_config(state["profile"])
     ctx = make_context(cfg, state["task_id"], Path(state["input_path"]))
     try:
-        REGISTRY["s7_qc"](ctx)
+        execute_stage(ctx, "s7_qc", REGISTRY["s7_qc"], record_state=False)
         return {"qc_pass": True, "error": ""}
     except Exception as exc:  # noqa: BLE001 - 转为状态，交给条件边处理
         ctx.logger.warning("QC 未通过: %s", exc)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 
+from ..core.capabilities import reject_fallback
 from ..core.pipeline import Context
 from ..core.schemas import SceneType, Storyboard
 from ..providers.avatar import create_avatar
@@ -59,7 +60,8 @@ def run(ctx: Context) -> None:
                                                  negative_prompt=negative)
                 scene.visual.image_path = str(out)
                 ctx.logger.info("配图生成完成: 镜头 %d", scene.id)
-            except Exception as exc:  # noqa: BLE001 - 降级，不阻断
+            except Exception as exc:  # noqa: BLE001 - 非 strict 下降级，不阻断
+                reject_fallback(cfg, "image", exc)
                 ctx.logger.warning("配图生成失败（镜头 %d）: %s", scene.id, exc)
         elif scene.type == SceneType.AVATAR_TALKING:
             out = assets_dir / f"avatar_{scene.id:02d}.mp4"
@@ -72,6 +74,7 @@ def run(ctx: Context) -> None:
                 scene.visual.avatar_video_path = str(out)
                 ctx.logger.info("数字人视频生成完成: 镜头 %d", scene.id)
             except Exception as exc:  # noqa: BLE001
+                reject_fallback(cfg, "avatar", exc)
                 ctx.logger.warning("数字人生成失败（镜头 %d）: %s", scene.id, exc)
 
     ctx.save_json_artifact("storyboard.json", storyboard)

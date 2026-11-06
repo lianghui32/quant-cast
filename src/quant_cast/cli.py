@@ -34,11 +34,15 @@ def run(
                                              help="从指定阶段续跑，如 s6_compose"),
     renderer: Optional[str] = typer.Option(None, "--renderer",
                                            help="覆盖渲染器：ffmpeg_card | remotion"),
+    strict: Optional[bool] = typer.Option(None, "--strict/--no-strict",
+                                          help="能力门控：strict 拒绝静默降级（覆盖 runtime.strict）"),
 ) -> None:
     """从文章/商品卡生成抖音竖屏视频。"""
     config = load_config(profile)
     if renderer:
         config.raw["video"]["renderer"] = renderer
+    if strict is not None:
+        config.runtime["strict"] = strict
     pipeline = Pipeline(config, REGISTRY)
     try:
         state = pipeline.run(input_path=input.resolve(), task_id=task_id,
@@ -65,12 +69,16 @@ def resume(task_id: str = typer.Argument(..., help="要续跑的任务 ID"),
            profile: Optional[str] = typer.Option(None, "--profile", "-p",
                                                   help="覆盖任务记录的 profile（默认自动读取）"),
            renderer: Optional[str] = typer.Option(None, "--renderer",
-                                                   help="覆盖渲染器：ffmpeg_card | remotion")) -> None:
+                                                   help="覆盖渲染器：ffmpeg_card | remotion"),
+           strict: Optional[bool] = typer.Option(None, "--strict/--no-strict",
+                                                 help="能力门控：拒绝静默降级")) -> None:
     """从失败阶段断点续跑已有任务（自动沿用首次运行的 profile）。"""
     profile = profile or _load_task_profile(task_id)
     config = load_config(profile)
     if renderer:
         config.raw["video"]["renderer"] = renderer
+    if strict is not None:
+        config.runtime["strict"] = strict
     pipeline = Pipeline(config, REGISTRY)
     state = pipeline.run(task_id=task_id, from_stage=from_stage)
     typer.echo(f"续跑完成: {PROJECT_ROOT / 'data' / 'output' / state.task_id / 'final.mp4'}")
@@ -206,6 +214,8 @@ def run_batch(
     profile: str = typer.Option("ecom_selling", "--profile", "-p"),
     glob_pattern: Optional[str] = typer.Option(None, "--glob",
                                                help="按通配符批量匹配，如 *.json"),
+    strict: Optional[bool] = typer.Option(None, "--strict/--no-strict",
+                                          help="能力门控：拒绝静默降级"),
 ) -> None:
     """批量生产：依次处理多个输入，输出汇总报告。"""
     files: list[Path] = list(inputs)
@@ -219,6 +229,8 @@ def run_batch(
         raise typer.Exit(1)
 
     config = load_config(profile)
+    if strict is not None:
+        config.runtime["strict"] = strict
     batch_id = time.strftime("%Y%m%d_%H%M%S")
     report: dict = {"batch_id": batch_id, "profile": profile, "total": len(files),
                     "results": []}
@@ -241,6 +253,205 @@ def run_batch(
     (out_dir / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     typer.echo(f"\n批量完成：{ok}/{len(files)} 成功，报告见 data/output/batch_{batch_id}/report.json")
+
+
+# ---------------- Agent 原生能力：能力门控 / Context Signal / 事务 / MCP ----------------
+
+def _cli_task_dir(task_id: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", task_id):
+        raise typer.BadParameter(f"非法 task_id：{task_id}")
+    return PROJECT_ROOT / "data" / "runs" / task_id
+
+
+@app.command("capabilities")
+def show_capabilities(
+    profile: str = typer.Option("quant_sci", "--profile", "-p"),
+    as_json: bool = typer.Option(False, "--json", help="输出 JSON，供脚本 / Agent 消费"),
+    probe: bool = typer.Option(False, "--probe", help="额外做只读在线健康检查"),
+) -> None:
+    """查看能力门控状态：哪些能力真实可用、哪些会静默降级、strict 下是否阻断。"""
+    from .core.capabilities import capability_summary
+
+    summary = capability_summary(load_config(profile), probe=probe)
+    if as_json:
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"Profile: {profile}  |  strict={summary['strict']} ({summary['strict_source']})")
+    for c in summary["capabilities"]:
+        color = typer.colors.GREEN if c["available"] else typer.colors.YELLOW
+        mark = "OK" if c["available"] else "!!"
+        typer.secho(f"  [{mark}] {c['name']:<9} {c['mode']:<12} {c['label']}  ({c['provider']})",
+                    fg=color)
+        typer.echo(f"        {c['reason']}")
+        if c["remediation"]:
+            typer.echo(f"        修复：{c['remediation']}")
+    counts = summary["counts"]
+    typer.echo(f"\n合计 {counts['total']} 项：真实 {counts['real']} / mock {counts['mock']} / "
+               f"不可用 {counts['unavailable']} / 会降级 {counts['degraded']}")
+    health = summary.get("health")
+    if health:
+        typer.echo("\n在线探测（只读端点，不产生费用）：")
+        for name, result in health["probes"].items():
+            mark = "OK" if result["reachable"] else "!!"
+            typer.echo(f"  [{mark}] {name:<8} HTTP {result['status_code']} "
+                       f"{result['latency_ms']}ms  {result['url']}")
+            if result.get("error"):
+                typer.echo(f"        {result['error']}")
+        typer.echo("  跳过：" + "；".join(health["skipped"]))
+    typer.secho("[!] strict 下这些能力会阻断运行，不产出占位内容"
+                if summary["would_block"] else "strict 未开启：降级允许（原有行为）",
+                fg=typer.colors.YELLOW if summary["would_block"] else typer.colors.GREEN)
+
+
+@app.command("doctor")
+def doctor(
+    profile: str = typer.Option("quant_sci", "--profile", "-p"),
+    no_probe: bool = typer.Option(False, "--no-probe", help="跳过在线探测，只做静态检查"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """环境诊断：Python / FFmpeg / Provider / 端点可达性 / Profile / strict 一次查完。"""
+    import shutil
+    import sys
+
+    from .core.capabilities import capability_summary
+
+    cfg = load_config(profile)
+    summary = capability_summary(cfg, probe=not no_probe)
+    env = {
+        "python": sys.version.split()[0],
+        "ffmpeg": shutil.which("ffmpeg") or "NOT FOUND",
+        "ffprobe": shutil.which("ffprobe") or "NOT FOUND",
+        "profiles": [p.stem for p in sorted(
+            (PROJECT_ROOT / "configs" / "profiles").glob("*.yaml"))],
+        "runtime": dict(cfg.runtime),
+        "project_root": str(PROJECT_ROOT),
+    }
+    report = {"environment": env, **summary}
+    if as_json:
+        typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"Python {env['python']}  |  project_root {env['project_root']}")
+    typer.echo(f"ffmpeg:  {env['ffmpeg']}\nffprobe: {env['ffprobe']}")
+    typer.echo(f"Profile: {', '.join(env['profiles'])}")
+    typer.echo(f"runtime: {env['runtime']}")
+    typer.echo(f"\n能力: {summary['counts']['real']} 真实 / "
+               f"{summary['counts']['mock']} mock / "
+               f"{summary['counts']['unavailable']} 不可用 / "
+               f"{summary['counts']['degraded']} 会降级")
+    for c in summary["capabilities"]:
+        if not c["available"] or c["degraded"]:
+            typer.secho(f"  [!!] {c['name']}: {c['reason']}", fg=typer.colors.YELLOW)
+            if c["remediation"]:
+                typer.echo(f"       修复：{c['remediation']}")
+    health = summary.get("health")
+    if health:
+        for name, result in health["probes"].items():
+            typer.echo(f"  [{'OK' if result['reachable'] else '!!'}] {name}: "
+                       f"HTTP {result['status_code']} {result['latency_ms']}ms "
+                       f"{result.get('error', '')}")
+    typer.secho("\n诊断完成：可用 quant-cast capabilities --probe 查看详情，"
+                "或 quant-cast run ... --strict 启用 fail-closed。",
+                fg=typer.colors.GREEN)
+
+
+@app.command("context")
+def show_context(
+    task_id: str = typer.Argument(..., help="任务 ID"),
+    stage: Optional[str] = typer.Option(None, "--stage", help="指定阶段，如 s2_storyboard"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """查看任务的 Context Signal：当前阶段该遵守什么规则、哪些能力不可用、下一步做什么。"""
+    from .core.context_signal import ContextSignalStore
+
+    store = ContextSignalStore(_cli_task_dir(task_id))
+    sig = store.get(stage) if stage else store.latest()
+    if sig is None:
+        typer.secho(f"任务 {task_id} 没有{f'阶段 {stage} 的 ' if stage else ''}Context Signal",
+                    fg=typer.colors.RED)
+        raise typer.Exit(1)
+    if as_json:
+        typer.echo(sig.model_dump_json(indent=2))
+        return
+    typer.echo(sig.to_agent_text())
+    typer.echo("\n全部规则：")
+    for r in sig.rules:
+        typer.echo(f"  [{r.severity:<6}/{r.source:<10}] {r.id}: {r.text}")
+    typer.echo(f"\n能力状态: {sig.capabilities}")
+    typer.echo(f"不可用能力: {', '.join(sig.unavailable_capabilities) or '无'}")
+    typer.echo(f"已有产物: {', '.join(sig.artifact_refs) or '无'}")
+
+
+@app.command("history")
+def show_history(
+    task_id: str = typer.Argument(..., help="任务 ID"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """查看 EditCommand 事务日志：每阶段的耗时、变更产物、快照与可回滚目标。"""
+    from .core.commands import CommandJournal
+
+    summary = CommandJournal(_cli_task_dir(task_id)).summary()
+    if as_json:
+        typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+    typer.echo(f"任务 {task_id}：共 {summary['counts']['total']} 条命令")
+    for c in summary["commands"]:
+        typer.echo(f"  #{c['seq']:03d}  {c['stage']:<13} {c['status']:<9} "
+                   f"{c['duration_ms']:>7}ms  变更 {len(c['changed']):>2} 个产物  "
+                   f"快照 {c['snapshot'] or '-'}")
+        diff = c.get("storyboard_diff")
+        if diff and diff.get("change") != "unchanged":
+            nc = diff.get("narration_chars") or {}
+            delta = nc.get("delta", 0) if isinstance(nc, dict) else 0
+            typer.echo(f"        分镜 {diff.get('change')}: 场景 {diff.get('scene_count')} "
+                       f"口播 {delta:+d} 字"
+                       + (f" 新增镜头 {diff['scenes_added']}" if diff.get("scenes_added") else "")
+                       + (f" 回填时间轴 {diff.get('timed_scenes')}" if diff.get("timed_scenes") else ""))
+        if c["error"]:
+            typer.secho(f"        {c['error']}", fg=typer.colors.RED)
+    typer.echo(f"可回滚阶段: {', '.join(summary['rollback_targets']) or '无'}"
+               f"（快照上限 {summary.get('max_snapshots', 50)} 份）")
+
+
+@app.command("rollback")
+def rollback(
+    task_id: str = typer.Argument(..., help="任务 ID"),
+    to_stage: Optional[str] = typer.Option(None, "--to", help="回滚到该阶段执行之前，如 s6_compose"),
+    undo: int = typer.Option(0, "--undo", help="撤销最近 N 个成功阶段（与 --to 二选一）"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="只预览将删除/恢复的文件"),
+) -> None:
+    """回滚契约类产物（storyboard / 脚本 / QC / Signal / task_state），可配合 resume 重跑。"""
+    from .core.commands import CommandError, CommandJournal
+
+    if not to_stage and undo <= 0:
+        typer.secho("请指定 --to <阶段> 或 --undo <N>（可用 quant-cast history 查看）",
+                    fg=typer.colors.RED)
+        raise typer.Exit(1)
+    journal = CommandJournal(_cli_task_dir(task_id))
+    try:
+        plan = journal.undo(undo, dry_run) if undo else journal.rollback(to_stage, dry_run)
+    except CommandError as exc:
+        typer.secho(f"回滚失败：{exc}", fg=typer.colors.RED)
+        raise typer.Exit(1)
+    typer.echo(json.dumps(plan, ensure_ascii=False, indent=2))
+    typer.secho("已预览（未改动）" if dry_run else
+                "已回滚；可用 quant-cast resume <task_id> --from-stage <阶段> 重跑",
+                fg=typer.colors.YELLOW if dry_run else typer.colors.GREEN)
+
+
+@app.command("mcp")
+def mcp_server(
+    transport: str = typer.Option("stdio", "--transport", "-t", help="stdio | http"),
+    port: int = typer.Option(8765, "--port", help="HTTP 传输端口（仅 http 生效）"),
+    token: Optional[str] = typer.Option(None, "--token", envvar="QUANT_CAST_MCP_TOKEN",
+                                         help="HTTP 传输鉴权 token"),
+) -> None:
+    """启动 MCP Server：默认 stdio；--transport http 供远程 Agent / n8n 调用。"""
+    from .mcp import serve
+
+    if transport not in ("stdio", "http"):
+        typer.secho("--transport 只支持 stdio 或 http", fg=typer.colors.RED)
+        raise typer.Exit(1)
+    serve(transport=transport, port=port, token=token)
 
 
 if __name__ == "__main__":

@@ -5,17 +5,36 @@ import json
 
 from ..core.media import ffprobe_duration, ffprobe_streams
 from ..core.pipeline import Context
+from ..core.signal_rules import validate_rules
 from ..core.schemas import SceneType, Storyboard
 
 # 单字敏感词（如广告法极限词"最"）的子串匹配易误伤时间/顺序类常用词，这里维护豁免搭配
 _SINGLE_CHAR_SAFE_BIGRAMS = frozenset({"最近", "最后", "最初", "最终"})
+
+# 否定前缀：敏感词前紧跟这些字时属合规表述（如"不荐股""非荐股""禁止带单"），
+# 命中即视为免责声明而非违规。
+_NEGATION_PREFIXES = frozenset("不非无别勿禁没")
+
+# 复合否定：否定词与敏感词之间可能夹"是/会/做/提供"等动词（如"不是荐股""并不会带单"）。
+# 仅在否定词后 1 个动词字内豁免，避免放过"我们不做别的，荐股请私聊"这类拆分表述。
+_NEGATION_LINKERS = frozenset("是会做能要提供")
+
+
+def _is_negated(text: str, i: int) -> bool:
+    """判断位置 i 处的敏感词是否处于否定语境（紧邻否定字，或否定字 + 一个动词字）。"""
+    if i == 0:
+        return False
+    if text[i - 1] in _NEGATION_PREFIXES:
+        return True
+    return i >= 2 and text[i - 1] in _NEGATION_LINKERS and text[i - 2] in _NEGATION_PREFIXES
 
 
 def _find_sensitive_hits(text: str, words: list[str]) -> list[str]:
     """在文本中查找敏感词。
 
     多字词按子串匹配；单字词（如"最"）会跳过「最近/最后/最初/最终」这类
-    时间/顺序语义的常见搭配，避免把正常口播误判为广告法违规。
+    时间/顺序语义的常见搭配，避免把正常口播误判为广告法违规；
+    敏感词处于否定语境（如"不荐股""不是荐股"）属合规表述，同样豁免。
     """
     hits: list[str] = []
     for w in words:
@@ -26,6 +45,9 @@ def _find_sensitive_hits(text: str, words: list[str]) -> list[str]:
                 break
             if len(w) == 1 and text[i:i + 2] in _SINGLE_CHAR_SAFE_BIGRAMS:
                 start = i + 1
+                continue
+            if _is_negated(text, i):
+                start = i + len(w)
                 continue
             hits.append(w)
             start = i + len(w)
@@ -43,6 +65,18 @@ def _drama_notice(cfg, storyboard: Storyboard) -> tuple[bool, str]:
     detail = (f"角标={'有' if badge else '无'} 叠甲卡={'有' if has_card else '无'} "
               f"结尾声明={'有' if has_end else '无'}")
     return ok, detail
+
+
+def _longest_srt_line(path) -> int | None:
+    """读取 s5 生成的 final.srt，返回最长字幕行字数（无字幕文件时返回 None）。"""
+    if not path.exists():
+        return None
+    try:
+        lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        texts = [line for line in lines if line and not line.isdigit() and "-->" not in line]
+        return max((len(line) for line in texts), default=0) or None
+    except Exception:  # noqa: BLE001 - 字幕损坏不阻断 QC
+        return None
 
 
 def run(ctx: Context) -> None:
@@ -71,29 +105,54 @@ def run(ctx: Context) -> None:
           f"{duration:.1f}s")
     check("audio_stream", bool(audio), audio.get("codec_name", "none"))
 
-    # —— 内容检查 ——
+    # —— 内容检查：同时组装 Context Signal 校验所需事实，避免两套逻辑 ——
     full_text = "".join(s.narration for s in storyboard.scenes)
     hits = list(dict.fromkeys(
         _find_sensitive_hits(full_text, cfg["qc"].get("sensitive_words", []))))
     check("sensitive_words", not hits, f"命中: {hits}" if hits else "无违规词")
 
+    disclaimer_text = str(cfg["qc"].get("disclaimer_text", ""))
+    has_disclaimer = any(disclaimer_text[:8] in s.narration or
+                          disclaimer_text[:8] in s.visual.text
+                          for s in storyboard.scenes)
     if cfg["qc"].get("require_disclaimer"):
-        has = any(cfg["qc"]["disclaimer_text"][:8] in s.narration or
-                  cfg["qc"]["disclaimer_text"][:8] in s.visual.text
-                  for s in storyboard.scenes)
-        check("disclaimer", has, "风险提示条")
+        check("disclaimer", has_disclaimer, "风险提示条")
 
+    drama_ok, drama_detail = _drama_notice(cfg, storyboard)
     if cfg["qc"].get("require_drama_notice"):
-        # 演绎声明三件套：角标配置 + 叠甲声明卡 + 结尾声明（人设故事号合规门禁）
-        ok, detail = _drama_notice(cfg, storyboard)
-        check("drama_notice", ok, detail)
+        check("drama_notice", drama_ok, drama_detail)
 
+    prices = {s.visual.price for s in storyboard.scenes
+              if s.type.value == "price_tag" and s.visual.price}
     if cfg["qc"].get("price_consistency"):
-        prices = {s.visual.price for s in storyboard.scenes
-                  if s.type.value == "price_tag" and s.visual.price}
         ok = len(prices) <= 1
         check("price_consistency", ok,
               f"价格标注: {sorted(prices)}" if ok else f"价格不一致: {prices}")
+
+    # —— Context Signal：把同一份 must 规则逐条翻译为断言（默认 soft，可升级硬门禁）——
+    signal = getattr(ctx, "signal", None)
+    if signal is not None:
+        facts = {
+            "narration_chars": len(full_text),
+            "sensitive_hits": hits,
+            "has_disclaimer": has_disclaimer,
+            "prices": prices,
+            "drama_notice_ok": drama_ok,
+            "max_subtitle_chars": _longest_srt_line(ctx.task_dir / "final.srt"),
+            "duration": duration,
+            "scene_types": [s.type.value for s in storyboard.scenes],
+            "corner_badge": bool(cfg.profile.get("corner_badge")),
+        }
+        result = validate_rules(signal, facts)
+        report["signal_rules"] = result
+        violations = result["violations"]
+        detail = ("; ".join(violations) if violations else
+                  f"已核对 {result['checked']} 条规则（signal@{signal.stage}）"
+                  + (f"；{len(result['warnings'])} 条 should 级提示"
+                     if result["warnings"] else ""))
+        check("context_signal", not violations, detail, hard=bool(cfg.signal_enforce))
+        if result["warnings"]:
+            ctx.logger.info("Context Signal should 级提示: %s", result["warnings"])
 
     (ctx.task_dir / "qc_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

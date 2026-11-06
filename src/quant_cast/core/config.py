@@ -49,6 +49,7 @@ class AppConfig:
     def __init__(self, data: dict, profile_name: str):
         self._data = data
         self.profile_name = profile_name
+        self._signal_block = ""    # 当前阶段的 Context Signal prompt 块（Pipeline 设置）
 
     def __getitem__(self, key: str) -> Any:
         return self._data[key]
@@ -68,15 +69,54 @@ class AppConfig:
     def style(self) -> dict:
         return self._data.get("style_data", {})
 
+    # —— Agent 原生能力开关（默认全部兼容旧行为）—— #
+
+    @property
+    def runtime(self) -> dict:
+        return self._data.setdefault("runtime", {})
+
+    @property
+    def strict(self) -> bool:
+        """能力门控：QUANT_CAST_STRICT 环境变量可全局覆盖配置。"""
+        env = os.environ.get("QUANT_CAST_STRICT")
+        if env is not None:
+            return env.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self.runtime.get("strict", False))
+
+    @property
+    def journal_enabled(self) -> bool:
+        return bool(self.runtime.get("journal", True))
+
+    @property
+    def context_signal_enabled(self) -> bool:
+        return bool(self.runtime.get("context_signal", True))
+
+    @property
+    def signal_enforce(self) -> bool:
+        """Context Signal 的 must 规则是否在 s7 升级为硬门禁。"""
+        return bool(self.runtime.get("signal_enforce", False))
+
+    def set_signal_block(self, block: str) -> None:
+        self._signal_block = block or ""
+
+    @property
+    def signal_block(self) -> str:
+        return self._signal_block
+
     def prompt(self, template_name: str, **variables: Any) -> str:
-        """加载 prompt 模板并用 string.Template 风格 $var 替换。"""
+        """加载 prompt 模板并用 string.Template 风格 $var 替换。
+
+        自动追加当前阶段的 Context Signal 约束块，让所有 LLM 调用无需改模板
+        即可获得「该怎么剪」的上下文（未启用时为空串，行为完全不变）。
+        """
         from string import Template
 
         pack = self.profile.get("prompt_pack", self.profile_name)
         path = PROJECT_ROOT / "configs" / "prompts" / pack / f"{template_name}.j2"
         if not path.exists():
             raise FileNotFoundError(f"prompt 模板不存在: {path}")
-        return Template(path.read_text(encoding="utf-8")).safe_substitute(**variables)
+        rendered = Template(path.read_text(encoding="utf-8")).safe_substitute(**variables)
+        return rendered + self._signal_block
 
 
 def load_config(profile: str = "quant_sci") -> AppConfig:

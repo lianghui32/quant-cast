@@ -14,6 +14,10 @@
 - GET  /tasks/{id}/storyboard /qc /publish  中间产物 JSON
 - GET  /profiles /samples     Profile / 示例输入
 - GET  /config /defaults      完整配置树（前端表单渲染）/ 关键默认值
+- GET  /capabilities          能力门控清单（strict / 降级 / 修复建议）
+- GET  /tasks/{id}/context    Context Signal（阶段规则、能力边界、下一步）
+- GET  /tasks/{id}/history    EditCommand 事务日志
+- POST /tasks/{id}/rollback    回滚契约产物（支持 dry_run / undo）
 - GET  /                      前端可视化界面（static/index.html）
 
 启动：uv run uvicorn quant_cast.api.main:app --port 8000
@@ -53,6 +57,7 @@ app.add_middleware(
 # 任务表：内存 + 磁盘 JSON 持久化（零外部依赖，重启不丢状态；生产可换 Redis 队列）
 TASKS: dict[str, dict] = {}
 _LOCK = threading.RLock()
+_ROLLBACK_LOCK = threading.RLock()   # 回滚与后台续跑互斥
 _TASKS_FILE = PROJECT_ROOT / "data" / "api_tasks.json"
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -275,13 +280,19 @@ def _list_files(task_id: str) -> list[dict]:
 def _artifact_info(task_id: str) -> dict:
     runs_dir = _runs_dir(task_id)
     out_dir = _output_dir(task_id)
-    return {
+    # 成片实际所在目录：优先 data/output（发布物料），回退 data/runs（中间产物）
+    video_dir = out_dir if (out_dir / "final.mp4").exists() else runs_dir
+    info = {
         "has_video": (out_dir / "final.mp4").exists() or (runs_dir / "final.mp4").exists(),
         "has_cover": (out_dir / "cover.png").exists(),
         "has_storyboard": (runs_dir / "storyboard.json").exists(),
         "has_qc": (runs_dir / "qc_report.json").exists(),
         "has_publish": (out_dir / "publish.json").exists(),
+        # 本机绝对路径 + 可点击的目录链接（便于直接去文件夹取成片）
+        "output_dir": str(video_dir) if video_dir.exists() else "",
+        "dir_url": video_dir.as_uri() if video_dir.exists() else "",
     }
+    return info
 
 
 def _stage_progress(task_id: str) -> dict:
@@ -360,6 +371,7 @@ def _run_detail(task_id: str, with_files: bool = False) -> dict:
     if not entry["input_path"]:
         entry["input_path"] = _infer_input_path(task_id)
     entry.update(_artifact_info(task_id))
+    entry["context_signal"] = _signal_meta(task_id)
     if with_files:
         entry["files"] = _list_files(task_id)
     return entry
@@ -492,6 +504,22 @@ def list_tasks() -> dict:
     return {"tasks": _snapshot_tasks()}
 
 
+def _signal_meta(task_id: str) -> dict | None:
+    """任务最新 Context Signal 摘要：让每个任务查询响应都主动推送「该怎么剪」。"""
+    from ..core.context_signal import ContextSignalStore
+
+    sig = ContextSignalStore(_runs_dir(task_id)).latest()
+    if sig is None:
+        return None
+    return {
+        "stage": sig.stage, "role": sig.role, "next_stage": sig.next_stage,
+        "guidance": sig.guidance,
+        "unavailable_capabilities": sig.unavailable_capabilities,
+        "rules": [r.model_dump() for r in sig.rules],
+        "agent_text": sig.to_agent_text(),
+    }
+
+
 @app.get("/tasks/{task_id}")
 def get_task(task_id: str) -> dict:
     task = _get_task(task_id)
@@ -500,7 +528,128 @@ def get_task(task_id: str) -> dict:
     task = dict(task)
     task["stages"] = _stage_progress(task_id)
     task.update(_artifact_info(task_id))
+    task["context_signal"] = _signal_meta(task_id)
     return task
+
+
+# ---------------- Agent 原生能力：能力门控 / Context Signal / EditCommand ----------------
+
+@app.get("/capabilities")
+def get_capabilities(profile: str = "quant_sci", strict: bool | None = None,
+                     probe: bool = False) -> dict:
+    """能力门控清单：真实 / mock / 不可用，以及 strict 下会阻断的能力与修复建议。"""
+    from ..core.capabilities import capability_summary
+
+    cfg = load_config(profile)
+    if strict is not None:
+        cfg.runtime["strict"] = strict
+    return capability_summary(cfg, probe=probe)
+
+
+@app.get("/tasks/{task_id}/context")
+def get_task_context(task_id: str, stage: str | None = None) -> dict:
+    """读取 Context Signal；省略 stage 返回最新 + 全部阶段 + agent_text。"""
+    from ..core.context_signal import ContextSignalStore
+
+    if not _runs_dir(task_id).exists():
+        raise HTTPException(404, "任务不存在")
+    store = ContextSignalStore(_runs_dir(task_id))
+    if stage:
+        sig = store.get(stage)
+        if sig is None:
+            raise HTTPException(404, f"任务 {task_id} 没有阶段 {stage} 的 Context Signal")
+        return {"stage": stage, "signal": sig.model_dump(),
+                "agent_text": sig.to_agent_text()}
+    return store.to_dict()
+
+
+def _journal_for(task_id: str):
+    """构造与 CLI / Pipeline 使用相同快照保留策略的事务日志。"""
+    from ..core.commands import DEFAULT_MAX_SNAPSHOTS, CommandJournal
+
+    max_snapshots = DEFAULT_MAX_SNAPSHOTS
+    try:
+        profile = TaskState.load(_runs_dir(task_id)).profile
+        max_snapshots = int(load_config(profile).runtime.get(
+            "journal_max_snapshots", DEFAULT_MAX_SNAPSHOTS))
+    except Exception:  # noqa: BLE001 - 老任务无状态文件时用默认值
+        pass
+    return CommandJournal(_runs_dir(task_id), max_snapshots=max_snapshots)
+
+
+@app.get("/tasks/{task_id}/history")
+def get_task_history(task_id: str) -> dict:
+    """EditCommand 事务日志：每阶段耗时、分镜级 diff、快照与可回滚目标。"""
+    if not _runs_dir(task_id).exists():
+        raise HTTPException(404, "任务不存在")
+    return _journal_for(task_id).summary()
+
+
+@app.get("/tasks/{task_id}/report")
+def get_run_report(task_id: str) -> dict:
+    """一次运行的完整审计报告：能力 / Signal / 事务 / 分镜 / QC / explain。"""
+    return _read_json_artifact(task_id, "run_report.json")
+
+
+class RollbackRequest(BaseModel):
+    to_stage: str | None = None
+    undo: int = 0                 # >0 时撤销最近 N 个成功阶段
+    dry_run: bool = False
+
+
+def _do_rollback(task_id: str, req: RollbackRequest) -> dict:
+    from ..core.commands import CommandError
+
+    if not _runs_dir(task_id).exists():
+        raise HTTPException(404, "任务不存在")
+    active = _get_task(task_id)
+    if active and active.get("status") in ("queued", "running"):
+        raise HTTPException(409, "任务正在运行，无法回滚")
+    if not req.to_stage and req.undo <= 0:
+        raise HTTPException(400, "需指定 to_stage 或 undo")
+    with _ROLLBACK_LOCK:
+        journal = _journal_for(task_id)
+        try:
+            return (journal.undo(req.undo, req.dry_run) if req.undo
+                    else journal.rollback(str(req.to_stage), req.dry_run))
+        except CommandError as exc:
+            raise HTTPException(400, str(exc))
+
+
+@app.post("/tasks/{task_id}/rollback")
+def rollback_task(task_id: str, req: RollbackRequest) -> dict:
+    """把契约类产物回滚到某阶段执行之前，可配合 /tasks/{id}/resume 重跑。"""
+    return _do_rollback(task_id, req)
+
+
+class RollbackResumeRequest(RollbackRequest):
+    from_stage: str | None = None
+
+
+@app.post("/tasks/{task_id}/rollback-resume", status_code=202)
+def rollback_and_resume(task_id: str, req: RollbackResumeRequest) -> dict:
+    """原子化「回滚 → 从该阶段重跑」，避免两次调用之间任务状态被改动。"""
+    plan = _do_rollback(task_id, req)
+    if req.dry_run:
+        return {"rollback": plan, "resume": None, "dry_run": True}
+
+    from_stage = req.from_stage or req.to_stage
+    profile = "quant_sci"
+    try:
+        profile = TaskState.load(_runs_dir(task_id)).profile
+    except Exception:  # noqa: BLE001
+        pass
+    task = _get_task(task_id) or {}
+    input_path = task.get("input_path") or _infer_input_path(task_id)
+    opts = {"from_stage": from_stage}
+    _create_task(task_id, {"task_id": task_id, "profile": profile,
+                           "input_path": input_path, "status": "queued",
+                           "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                           "error": None, "from_stage": from_stage})
+    threading.Thread(target=_run_pipeline,
+                     args=(task_id, input_path, profile, opts), daemon=True).start()
+    return {"rollback": plan,
+            "resume": {"task_id": task_id, "from_stage": from_stage, "status": "queued"}}
 
 
 # ---------------- 历史产物浏览 ----------------

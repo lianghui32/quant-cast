@@ -317,6 +317,11 @@
         <option value="remotion">remotion（动态画面，需 Node）</option>
       </select>
 
+      <label class="cfg-bool" style="margin:14px 0 4px" title="能力不可用时直接失败，拒绝静默降级为 mock">
+        <input type="checkbox" id="strictMode"> 严格模式（fail-closed）
+      </label>
+      <div class="hint">开启后：LLM / 生图 / 数字人等能力不可用即失败，并给出修复建议，不产出占位内容</div>
+
       <button class="ghost-btn" type="button" id="openCfgBtn" style="width:100%;margin-top:16px;padding:10px">
         ⚙ 高级配置 <span class="dot" id="cfgDot" hidden>0</span>
       </button>
@@ -324,6 +329,14 @@
 
       <button class="btn" type="submit" id="submitBtn">开始生成</button>
     </form>
+
+    <div id="capPanel" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">
+      <div class="row" style="justify-content:space-between">
+        <strong style="font-size:13px">能力门控</strong>
+        <button class="btn btn-sm" type="button" id="capRefreshBtn" style="width:auto">刷新</button>
+      </div>
+      <div id="capBody" class="hint" style="margin-top:8px">加载中…</div>
+    </div>
   </aside>
 
   <main class="main">
@@ -363,6 +376,12 @@
           <img class="cover-img" id="dCover" alt="封面">
           <a class="link" id="dCoverLink" target="_blank">查看原图</a>
         </div>
+        <div class="row" id="dPathWrap" hidden style="margin:10px 0">
+          <label style="margin:0">成片路径</label>
+          <input id="dPath" readonly style="flex:1;font-size:12px">
+          <button class="ghost-btn" id="copyPathBtn">复制路径</button>
+          <a class="ghost-btn" id="openDirBtn" target="_blank">打开文件夹</a>
+        </div>
         <div class="row" id="dResume" hidden>
           <label style="margin:0">断点续跑</label>
           <select id="resumeStage" style="width:auto"></select>
@@ -373,6 +392,9 @@
           <button data-tab="qc">QC 报告</button>
           <button data-tab="publish">发布信息</button>
           <button data-tab="files">中间产物</button>
+          <button data-tab="signal">Context Signal</button>
+          <button data-tab="history">事务 / 回滚</button>
+          <button data-tab="report">运行报告</button>
         </div>
         <div id="tabContent"></div>
       </div>
@@ -751,6 +773,14 @@ async function loadDetail() {
     document.getElementById("dCoverLink").href = url;
   }
 
+  // 成片在本机的绝对路径（便于直接去文件夹取文件）
+  const pathRow = document.getElementById("dPathWrap");
+  pathRow.hidden = !t.output_dir;
+  if (t.output_dir) {
+    document.getElementById("dPath").value = t.output_dir;
+    document.getElementById("openDirBtn").href = t.dir_url || "#";
+  }
+
   const resumeRow = document.getElementById("dResume");
   const canResume = t.status === "failed";
   resumeRow.hidden = !canResume;
@@ -779,6 +809,8 @@ async function loadActiveTab() {
     if (active === "storyboard") box.innerHTML = await renderStoryboard();
     else if (active === "qc") box.innerHTML = await renderQc();
     else if (active === "publish") box.innerHTML = await renderPublish();
+    else if (active === "signal" || active === "history" || active === "report")
+      box.innerHTML = await renderAgentTab(active);
     else box.innerHTML = await renderFiles();
   } catch (e) {
     box.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
@@ -865,6 +897,12 @@ async function handleSubmit(e) {
     renderer: document.getElementById("renderer").value,
   };
   const over = collectCfg();
+  // 严格模式是独立开关（不带 data-path，避免被配置表单的修改计数误判）
+  const strictBox = document.getElementById("strictMode");
+  if (strictBox) {
+    over.runtime = over.runtime || {};
+    over.runtime.strict = !!strictBox.checked;
+  }
   if (countLeaves(over)) payload.overrides = over;
   const btn = document.getElementById("submitBtn");
   if (mode === "text") {
@@ -1028,6 +1066,10 @@ document.getElementById("copyIdBtn").addEventListener("click", () => {
   navigator.clipboard.writeText(selectedTaskId || "").then(
     () => toast("已复制任务 ID"), () => toast("复制失败"));
 });
+document.getElementById("copyPathBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText(document.getElementById("dPath").value || "").then(
+    () => toast("已复制成片路径"), () => toast("复制失败"));
+});
 document.getElementById("batchDetails").addEventListener("toggle", async (e) => {
   if (e.target.open) {
     document.getElementById("batchBody").innerHTML = `<div class="empty">加载中…</div>`;
@@ -1036,12 +1078,135 @@ document.getElementById("batchDetails").addEventListener("toggle", async (e) => 
   }
 });
 
+/* ---------------- Agent 原生能力：能力面板 / Signal / 事务 / 报告 ---------------- */
+async function loadCapabilities() {
+  const box = document.getElementById("capBody");
+  if (!box) return;
+  try {
+    const profile = document.getElementById("profile").value;
+    const strict = !!document.getElementById("strictMode")?.checked;
+    renderCapabilities(await api(`/capabilities?profile=${encodeURIComponent(profile)}&strict=${strict}`));
+  } catch (err) {
+    box.innerHTML = `<span>加载失败：${escapeHtml(err.message)}</span>`;
+  }
+}
+function renderCapabilities(data) {
+  const box = document.getElementById("capBody");
+  const c = data.counts || {};
+  const items = (data.capabilities || []).map(x => {
+    const cls = (x.degraded || x.mode === "unavailable") ? "failed"
+      : x.mode === "mock" ? "queued" : "success";
+    return `<div class="kv" title="${escapeHtml(x.reason)}">
+      <span>${escapeHtml(x.name)}</span>
+      <span class="badge ${cls}">${escapeHtml(x.mode)}</span>
+      <span class="meta">${escapeHtml(x.label)}</span></div>`;
+  }).join("");
+  box.innerHTML = `<div style="margin-bottom:6px">strict ${data.strict ? "开启" : "关闭"} ·
+      真实 ${c.real ?? 0} / mock ${c.mock ?? 0} / 会降级 ${c.degraded ?? 0}</div>
+    ${items}
+    ${data.would_block ? '<div class="error-box" style="margin-top:8px">strict 下这些能力会阻断运行，请先补齐凭据</div>' : ""}`;
+}
+
+let agentTabCache = { key: "", html: "", ts: 0 };
+async function renderAgentTab(kind) {
+  const key = `${kind}:${selectedTaskId}`;
+  const now = Date.now();
+  if (agentTabCache.key === key && agentTabCache.html && now - agentTabCache.ts < 4000)
+    return agentTabCache.html;    // 2s 轮询不重复请求，4s 后才刷新
+  const urls = { signal: "context", history: "history", report: "report" };
+  const data = await api(`/tasks/${selectedTaskId}/${urls[kind]}`);
+  const html = kind === "signal" ? renderSignalHtml(data)
+    : kind === "history" ? renderHistoryHtml(data) : renderReportHtml(data);
+  agentTabCache = { key, html, ts: now };
+  return html;
+}
+function renderSignalHtml(data) {
+  const s = data.latest;
+  if (!s) return `<div class="empty">该任务没有 Context Signal（旧版本任务或未启用 context_signal）</div>`;
+  const rules = (s.rules || []).map(r =>
+    `<div class="kv"><span class="badge ${r.severity === "must" ? "failed" : "queued"}">${escapeHtml(r.severity)}</span>
+     <span class="meta">${escapeHtml(r.id)}</span><span>${escapeHtml(r.text)}</span></div>`).join("");
+  const stages = (data.stages || []).map(x =>
+    `<div class="kv"><span>${escapeHtml(x.stage)}</span>
+     <span class="meta">${escapeHtml(x.role)} → ${escapeHtml(x.next_stage || "结束")}</span></div>`).join("");
+  return `<div class="scene" style="margin-bottom:12px">
+      <div class="row"><strong>${escapeHtml(s.profile)} · ${escapeHtml(s.stage)}</strong>
+        <span class="meta">${escapeHtml(s.role)} → ${escapeHtml(s.next_stage || "结束")}</span></div>
+      <div class="hint" style="margin:8px 0">${escapeHtml(s.guidance)}</div>
+      <div class="hint">不可用 / 降级能力：${escapeHtml((s.unavailable_capabilities || []).join("、") || "无")}</div>
+    </div>
+    <details class="cfg-sec" open><summary>约束规则（${(s.rules || []).length} 条）</summary>
+      <div class="cfg-sec-body" style="display:block">${rules || '<div class="empty">无</div>'}</div></details>
+    <details class="cfg-sec" style="margin-top:10px"><summary>全部阶段（${(data.stages || []).length}）</summary>
+      <div class="cfg-sec-body" style="display:block">${stages || '<div class="empty">无</div>'}</div></details>`;
+}
+function renderHistoryHtml(data) {
+  if (!(data.commands || []).length) return `<div class="empty">暂无 EditCommand 事务记录</div>`;
+  const rows = data.commands.map(c => {
+    const d = c.storyboard_diff;
+    const delta = d && d.narration_chars && typeof d.narration_chars === "object"
+      ? d.narration_chars.delta : 0;
+    const diffText = d && d.change !== "unchanged"
+      ? ` · 分镜 ${escapeHtml(d.change)} · 口播 ${delta > 0 ? "+" : ""}${delta} 字` : "";
+    const cls = c.status === "done" ? "success" : c.status === "failed" ? "failed" : "queued";
+    return `<div class="kv"><span>#${c.seq} ${escapeHtml(c.stage)}</span>
+      <span class="badge ${cls}">${escapeHtml(c.status)}</span>
+      <span class="meta">${c.duration_ms}ms${diffText}</span></div>`;
+  }).join("");
+  const targets = (data.rollback_targets || []).map(s =>
+    `<button class="btn btn-sm" type="button" data-action="rollback" data-stage="${escapeHtml(s)}"
+       style="width:auto;margin:3px">回滚到 ${escapeHtml(s)}</button>`).join("");
+  const c = data.counts || {};
+  return `<div class="hint">共 ${c.total ?? 0} 条命令 · 成功 ${c.done ?? 0} / 失败 ${c.failed ?? 0} / 回滚 ${c.rollback ?? 0}
+      · 快照上限 ${data.max_snapshots ?? 50} 份</div>
+    <div style="margin-top:6px">${rows}</div>
+    <div class="row" style="margin-top:14px;flex-wrap:wrap"><strong>回滚到该阶段执行前：</strong>
+      ${targets || '<span class="meta">无可回滚阶段</span>'}</div>
+    <div class="hint" style="margin-top:8px">仅恢复契约类产物（分镜 / 脚本 / QC / Signal / 报告），
+      随后可用上方「断点续跑」从该阶段重跑。</div>`;
+}
+function renderReportHtml(d) {
+  const facts = [
+    ["状态", d.status], ["Profile", d.profile], ["strict", String(d.strict)],
+    ["完成阶段", d.commands?.counts?.done], ["Signal 阶段", d.context_signal?.count],
+    ["must 规则", d.context_signal?.must_rules],
+    ["分镜镜头", d.storyboard?.scene_count], ["口播字数", d.storyboard?.narration_chars],
+    ["时间轴(秒)", d.storyboard?.timeline_seconds],
+    ["QC", d.qc ? (d.qc.pass ? "通过" : "未通过") : "无"],
+  ].map(([k, v]) => `<div class="kv"><span>${escapeHtml(k)}</span>
+     <span>${escapeHtml(String(v ?? "—"))}</span></div>`).join("");
+  return `<div class="scene" style="margin-bottom:12px"><strong>这次为什么这么剪</strong>
+      <div class="hint" style="margin:8px 0">${escapeHtml(d.explain || "")}</div></div>
+    <div class="cfg-sec-body" style="display:block">${facts}</div>
+    <div class="hint" style="margin-top:8px">产物：${escapeHtml((d.artifacts || []).join("、") || "无")}</div>`;
+}
+async function rollbackTask(stage) {
+  if (!selectedTaskId) return;
+  if (!window.confirm(`确认把任务 ${selectedTaskId} 回滚到「${stage}」执行之前？`)) return;
+  try {
+    await api(`/tasks/${selectedTaskId}/rollback`, {
+      method: "POST", body: JSON.stringify({ to_stage: stage, dry_run: false }) });
+    toast(`已回滚到 ${stage} 之前`);
+    agentTabCache = { key: "", html: "", ts: 0 };
+    await loadDetail(); await loadActiveTab(); await loadRuns();
+  } catch (err) { toast("回滚失败：" + err.message); }
+}
+
+document.getElementById("tabContent").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-action='rollback']");
+  if (btn) rollbackTask(btn.dataset.stage);
+});
+document.getElementById("capRefreshBtn").addEventListener("click", loadCapabilities);
+document.getElementById("strictMode").addEventListener("change", loadCapabilities);
+document.getElementById("profile").addEventListener("change", () => loadCapabilities());
+
 /* ---------------- 初始化 ---------------- */
 (async function init() {
   try {
     await loadMeta();
     await loadConfigEditor(document.getElementById("profile").value);
     await loadRuns();
+    loadCapabilities();
     startListPolling();
   } catch (e) {
     document.getElementById("taskList").innerHTML =

@@ -20,6 +20,21 @@ def test_sensitive_multi_char_substring():
     assert _find_sensitive_hits("稳赚稳赚", ["稳赚"]) == ["稳赚", "稳赚"]
 
 
+def test_sensitive_negation_prefix_is_exempt():
+    words = ["荐股", "带单"]
+    # "不荐股/非荐股" 属合规免责表述，不应误伤
+    assert _find_sensitive_hits("本账号只讲科普，不荐股、不推产品", words) == []
+    assert _find_sensitive_hits("非荐股内容，仅供学习", words) == []
+    # 复合否定（否定词 + 动词字）：同样豁免
+    assert _find_sensitive_hits("不是荐股，不推产品", words) == []
+    assert _find_sensitive_hits("我不会带单，请放心", words) == []
+    # 真正的荐股/带单表述仍应命中
+    assert _find_sensitive_hits("想跟单的私聊我荐股", words) == ["荐股"]
+    assert _find_sensitive_hits("我们提供带单服务", words) == ["带单"]
+    # 否定词与敏感词被分隔时不豁免，避免漏判
+    assert _find_sensitive_hits("我们不做别的，荐股请私聊", words) == ["荐股"]
+
+
 def test_merge_cues_breaks_at_punctuation():
     cues = [
         SubtitleCue(start=0.0, end=0.4, text="你"),

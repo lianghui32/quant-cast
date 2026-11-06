@@ -54,3 +54,14 @@ qc:
   sensitive_words: ["稳赚", "保本", "百分百", "无风险", "翻倍"]   # 金融合规
   require_disclaimer: true
   disclaimer_text: "内容仅供学习交流，不构成投资建议"
+
+# Agent 原生能力（默认全部兼容旧行为，可按需逐个开启）
+runtime:
+  strict: false               # true=能力不可用时 fail closed，拒绝静默降级为 mock
+                               # 也可用环境变量 QUANT_CAST_STRICT=1 全局覆盖
+  strict_capabilities: []      # 空=检查所有会降级的能力；可缩小如 [image, avatar]
+  context_signal: true         # 每阶段生成 Context Signal 并注入 LLM prompt
+  signal_enforce: false        # true=Signal 的 must 规则在 s7 QC 中作为硬门禁
+  journal: true                # 记录 EditCommand 事务日志与产物快照（支持 rollback）
+  journal_max_snapshots: 50     # 保留最近 N 份成功阶段快照，避免长期运行占满磁盘
+  probe_on_start: false         # true=每次运行前做只读在线健康检查并注入 Signal

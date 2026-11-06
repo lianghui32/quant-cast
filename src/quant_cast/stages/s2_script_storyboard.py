@@ -7,6 +7,7 @@ import re
 from ..core.pipeline import Context
 from ..core.schemas import (ArticleDoc, BlockType, CodeResult, ProductInfo, Scene,
                             SceneType, SceneVisual, Storyboard)
+from ..core.capabilities import reject_fallback
 from ..providers.llm import create_llm
 
 _SENT_SPLIT = re.compile(r"(?<=[。！？!?])")
@@ -441,12 +442,14 @@ def run(ctx: Context) -> None:
                 raise ValueError("LLM 返回空脚本")
             ctx.logger.info("代码脚本由 LLM 生成（%d 字）", len(script))
         except Exception as exc:  # noqa: BLE001
+            reject_fallback(cfg, "llm", exc)   # strict 下拒绝降级
             ctx.logger.warning("LLM 代码脚本不可用（%s），使用本地降级构建", exc)
             script = local_code_script(result, max_chars, cta_text=cta_text)
         try:
             storyboard = llm_code_storyboard(ctx, result, script)
             ctx.logger.info("代码分镜由 LLM 生成（%d 个镜头）", len(storyboard.scenes))
         except Exception as exc:  # noqa: BLE001
+            reject_fallback(cfg, "llm", exc)
             ctx.logger.warning("LLM 代码分镜不可用（%s），使用本地降级构建", exc)
             storyboard = local_code_storyboard(result, script, cta_text=cta_text,
                                                code_preview_lines=preview_lines)
@@ -464,12 +467,14 @@ def run(ctx: Context) -> None:
                 raise ValueError("LLM 返回空脚本")
             ctx.logger.info("电商脚本由 LLM 生成（%d 字）", len(script))
         except Exception as exc:  # noqa: BLE001
+            reject_fallback(cfg, "llm", exc)
             ctx.logger.warning("LLM 电商脚本不可用（%s），使用本地降级构建", exc)
             script = local_ecom_script(product, max_chars, disclaimer)
         try:
             storyboard = llm_ecom_storyboard(ctx, product, script)
             ctx.logger.info("电商分镜由 LLM 生成（%d 个镜头）", len(storyboard.scenes))
         except Exception as exc:  # noqa: BLE001
+            reject_fallback(cfg, "llm", exc)
             ctx.logger.warning("LLM 电商分镜不可用（%s），使用本地降级构建", exc)
             storyboard = local_ecom_storyboard(
                 product, script, disclaimer,
@@ -487,6 +492,7 @@ def run(ctx: Context) -> None:
             raise ValueError("LLM 返回空脚本")
         ctx.logger.info("脚本由 LLM 生成（%d 字）", len(script))
     except Exception as exc:  # noqa: BLE001 - 明确降级策略
+        reject_fallback(cfg, "llm", exc)
         ctx.logger.warning("LLM 脚本不可用（%s），使用本地降级构建", exc)
         script = (local_novel_script(article, max_chars)
                   if cfg.profile_name == "novel"
@@ -496,6 +502,7 @@ def run(ctx: Context) -> None:
         storyboard = llm_storyboard(ctx, article, script)
         ctx.logger.info("分镜由 LLM 生成（%d 个镜头）", len(storyboard.scenes))
     except Exception as exc:  # noqa: BLE001
+        reject_fallback(cfg, "llm", exc)
         ctx.logger.warning("LLM 分镜不可用（%s），使用本地降级构建", exc)
         if cfg.profile_name == "novel":
             storyboard = local_novel_storyboard(

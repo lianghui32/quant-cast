@@ -101,6 +101,14 @@ python -m quant_cast.cli run-batch data/inputs/*.json --profile ecom_selling
 | `quant-cast render-one <task_id> <scene_id>` | 单镜头预览：秒级渲染一张卡片 PNG（`--out` 自定义路径；`--set colors.background=#0B1020` 覆盖 style 键做风格 A/B），不触发 LLM / TTS / 合成 |
 | `quant-cast run-batch <输入...> -p <profile> [--glob "*.json"]` | 批量生产并输出汇总报告 |
 | `quant-cast run-graph <输入> -p <profile> --approval manual` | LangGraph 编排 + 发布前人工审核 |
+| `quant-cast capabilities [--json]` | 查看能力门控状态（真实 / mock / 会降级 / 修复建议） |
+| `quant-cast context <task_id> [--stage s2_storyboard] [--json]` | 查看该阶段 Context Signal（规则 / 能力边界 / 下一步） |
+| `quant-cast history <task_id> [--json]` | 查看 EditCommand 事务日志与可回滚阶段 |
+| `quant-cast rollback <task_id> --to s6_compose [--dry-run]` | 回滚契约产物（或 `--undo 1` 撤销最后阶段） |
+| `quant-cast capabilities --probe` | 额外做在线健康检查（只读端点） |
+| `quant-cast doctor [--no-probe] [--json]` | 环境诊断：Python / FFmpeg / Provider / 端点一次查完 |
+| `quant-cast mcp` | 启动 MCP stdio Server，供 Agent 客户端直接调用 |
+| `quant-cast mcp --transport http --port 8765 --token xxx` | HTTP 传输，供远程 Agent / n8n 调用 |
 
 > 亦可用 `python -m quant_cast.cli <command>` 直接调用。
 
@@ -224,13 +232,148 @@ python scripts/verify_interrupt.py
 - checkpoint 落盘 SQLite（`data/graph_checkpoints.db`），同名 `thread_id` 断点续跑
 - 发布前 `interrupt` 暂停，等待人工批准（`Command(resume=...)` 恢复）
 
+## Agent 原生能力（能力门控 / Context Signal / EditCommand / MCP）
+
+借鉴「Agent-Native 视频引擎」的设计思想，但保留 Python 流水线、零新增依赖、默认行为完全不变。
+所有开关集中在 `configs/base.yaml` 的 `runtime` 段：
+
+```yaml
+runtime:
+  strict: false               # 能力不可用时 fail closed，拒绝静默降级
+  strict_capabilities: []       # 空=检查所有会降级的能力；可缩小如 [image, avatar]
+  context_signal: true          # 每阶段生成 Context Signal 并注入 LLM prompt
+  signal_enforce: false         # true=Signal 的 must 规则在 s7 QC 中作为硬门禁
+  journal: true                # EditCommand 事务日志与快照（支持 rollback）
+```
+
+### 1. 能力门控与 strict
+
+`quant-cast capabilities` 会列出每个能力是 `real` / `mock` / `unavailable`，以及**"声明了真实 provider 却会静默退回 mock"**的降级项与修复建议。
+
+开启 strict 的三种方式（优先级：环境变量 > 单次参数 > 配置）：
+
+```bash
+quant-cast capabilities --json                     # 先看当前状态
+QUANT_CAST_STRICT=1 quant-cast run data/inputs/sample_momentum_factor.md -p quant_sci
+quant-cast run data/inputs/sample_momentum_factor.md --strict       # 单次开启
+quant-cast run data/inputs/sample_momentum_factor.md --no-strict    # 单次关闭（覆盖配置）
+```
+REST 侧：`GET /capabilities?strict=true` 预览；提交任务时用 `overrides: {"runtime": {"strict": true}}`。
+
+strict 下流水线**启动前**就检查，任何降级能力直接失败并给出可操作的修复提示；阶段运行中的 LLM / 生图 / 数字人降级异常也不再被吞掉。这样不会产出"看起来成功、其实是占位图/占位配音"的成片。非 strict 则完整保留"无 key 也能离线跑通"的原行为。
+
+### 2. Context Signal
+
+每个 stage 执行前生成 `data/runs/<task>/context_signals/<stage>.json`，并刷新 `context_signal.json`。内容包含：轨道角色（`parse` / `script` / `assets` / `voice` / `compose` / `qc` / `publish`）、下一步阶段、从 Profile + QC + 运行时抽取的 `must`/`should` 规则、能力边界与已有产物。
+
+- **LLM 自动获得约束**：`AppConfig.prompt()` 把 Signal 渲染成约束块追加到所有 `.j2` 模板输出，无需改模板；
+- **QC 共用同一份规则**：s7 新增 `context_signal` 检查项（口播长度、风险提示），`runtime.signal_enforce: true` 时升级为硬门禁；
+- **查询**：`quant-cast context <task_id> --json`、`GET /tasks/{id}/context`、`GET /tasks/{id}`（附带摘要）；
+- **MCP**：每次 `tools/call` 都返回 `_meta.contextSignal` + `structuredContent.contextSignal` + 人类可读摘要。
+
+思路是"软件主动把该怎么做推给 Agent"，而不是让 Agent 自己去读长文档。
+
+### 3. EditCommand 事务与回滚
+
+每阶段作为一条命令写入 `command_journal.jsonl`，并在 `snapshots/<seq>_<stage>/` 保存契约类产物（`article` / `script` / `storyboard` / `qc` / `publish` / `task_state` / signals）快照。音视频等大文件不复制，重跑阶段即可再生成。
+
+```bash
+quant-cast history <task_id>
+quant-cast rollback <task_id> --to s6_compose --dry-run   # 预览将删除/恢复的文件
+quant-cast rollback <task_id> --to s6_compose            # 实际回滚
+quant-cast resume <task_id> --from-stage s6_compose       # 从该阶段重跑
+quant-cast rollback <task_id> --undo 1                    # 撤销最后一个成功阶段
+```
+REST 侧：`GET /tasks/{id}/history`、`POST /tasks/{id}/rollback`（`{"to_stage": "s6_compose", "dry_run": true}`）。
+
+### 4. MCP Server（stdio，零第三方依赖）
+
+```bash
+uv run quant-cast mcp
+```
+
+客户端配置（Claude Desktop / Cursor / Cline 等）：
+
+```json
+{
+  "mcpServers": {
+    "quant-cast": {
+      "command": "uv",
+      "args": ["run", "quant-cast", "mcp"],
+      "cwd": "<项目根目录>"
+    }
+  }
+}
+```
+
+上架 10 个工具：`list_profiles` / `list_capabilities` / `run_video` / `resume_task` / `run_batch` / `get_task` / `get_context_signal` / `get_qc_report` / `get_command_history` / `rollback_task`；2 个资源：`quantcast://capabilities`、`quantcast://profiles`。
+
+典型 Agent 流程：`list_capabilities`（strict 下先补齐 key）→ `run_video` → `get_qc_report` → 不合规则 `get_command_history` → `rollback_task` → `resume_task`。`run_video` 同步执行，成片生成可能耗时数分钟；`task_id` 与输入路径均做了校验，工具错误以 `isError` 返回而不中断连接。
+
+## Agent 原生能力 · 进阶（全入口一致）
+
+第二轮把上一章的四层能力补到**所有入口**，并补齐可观测性与安全边界。
+
+### 统一执行器
+
+`core/runner.py::execute_stage` 是唯一的阶段执行入口，`Pipeline.run` 与 LangGraph
+的 `_make_node` / `qc_node` 都走它，因此 `run` 与 `run-graph` 现在同样具备能力门禁、
+Context Signal、事务日志与失败记录；QC 节点传 `record_state=False`，保留
+「QC 失败由条件边路由」的原语义。
+
+### 全量规则校验与运行报告
+
+- `core/signal_rules.py::validate_rules` 把 Signal 的每条 `must` 规则翻译成断言
+  （口播长度、敏感词、风险提示、价格一致性、演绎声明、镜头类型、字幕行长、时长、
+  角标），`should` 级只记 warning。s7 新增 `qc_report.json → signal_rules`，
+  `runtime.signal_enforce: true` 时升级为硬门禁。
+- 每次运行（成功或失败）都生成 `data/runs/<task>/run_report.json`：能力状态、全部
+  Signal、EditCommand 时间线、分镜统计、QC 结果与一段 `explain` 自然语言，回答
+  「这次为什么这么剪」。查询：`GET /tasks/{id}/report`、MCP `get_run_report`、
+  控制台「运行报告」标签页。
+
+### 事务层增强
+
+- **分镜级 diff**：每条 `CommandRecord` 增加 `storyboard_diff`（新增/删除镜头、口播
+  字数 delta、镜头类型变化、时间轴回填数），不再只有文件哈希。
+- **快照保留**：`runtime.journal_max_snapshots`（默认 50）自动清理旧快照；目标快照
+  已被清理时回滚会明确报错，而不是静默失败。
+- **并发安全**：`POST /tasks/{id}/rollback` 拒绝 `queued/running` 任务（409）并加锁；
+  新增 `POST /tasks/{id}/rollback-resume` 原子化「回滚 → 从该阶段重跑」，支持
+  `dry_run` 预览。
+
+### 在线健康探测
+
+`quant-cast doctor` / `GET /capabilities?probe=true` / MCP `doctor` 与
+`list_capabilities(probe=true)` 会做**只读**端点探测（LLM `/models`、ComfyUI
+`/system_stats`，2 秒超时）；DashScope / HeyGen / edge-tts 不探测，避免任何付费
+副作用。不可达端点会标成 `unavailable` 并给出修复建议。设置
+`runtime.probe_on_start: true` 可让每次运行前探测一次并把结果注入 Signal。
+
+### MCP 进阶
+
+- **异步**：`submit_video` 后台执行并立即返回 `job_id`，`get_job` 轮询、
+  `cancel_job` 协作式取消、`list_jobs` 列表；stdio 模式每个阶段主动推送
+  `notifications/progress`。同步的 `run_video` 仍保留。
+- **prompts**：`prompts/list` / `prompts/get` 提供 3 个预置工作流提示词。
+- **动态资源**：`quantcast://task/{id}/context|report|history` + `quantcast://jobs`。
+- **HTTP transport**：`quant-cast mcp --transport http --port 8765 --token xxx`，默认
+  只绑 `127.0.0.1`，带 `X-QuantCast-Token` 鉴权，另有 `/healthz` 探活。工具共 16 个。
+
+### 前端控制台
+
+左栏新增严格模式开关与能力门控面板（随 Profile / strict 实时刷新）；任务详情新增
+「Context Signal」「事务 / 回滚」「运行报告」三个标签页，回滚按钮走事件委托并带
+4 秒缓存，避免 2 秒轮询反复重绘。提交任务时 strict 通过 `overrides.runtime.strict`
+下发，不会污染高级配置的修改计数。
+
 ## 测试
 
 ```bash
-uv run pytest tests -q
+uv run --extra dev pytest tests -q
 ```
 
-覆盖各阶段解析 / 分镜构建 / 数据契约 / Provider（含 HTTP Mock）/ 质检敏感词 / 字幕切分 / 素材搬运 / API 持久化等。
+覆盖各阶段解析 / 分镜构建 / 数据契约 / Provider（含 HTTP Mock）/ 质检敏感词 / 字幕切分 / 素材搬运 / API 持久化，以及新增的能力门控、Context Signal、EditCommand 事务、MCP 协议与 Pipeline 集成。
 Remotion 侧另有类型与打包校验：`cd remotion && npx tsc --noEmit && npx remotion compositions src/index.ts`。
 
 ## 已完成能力
@@ -239,6 +382,8 @@ Remotion 侧另有类型与打包校验：`cd remotion && npx tsc --noEmit && np
 - **内容 Profile**：量化科普、电商带货（黄金 3 秒公式 + 广告法合规 QC + 价格一致性校验）
 - **双渲染器**：`ffmpeg_card` / `remotion`，均支持 AI 配图、数字人口播、产品图、BGM 人声闪避
 - **编排与入口**：LangGraph 状态图 + 人工审核 + checkpoint 断点续跑；REST API + 前端可视化控制台；Streamlit WebUI；n8n / 本地 watch 触发；批量生产
+- **Agent 原生能力**：能力门控 strict fail-closed、每阶段 Context Signal（自动注入 LLM / 全量 must 规则共用 QC / MCP 每次响应携带）、EditCommand 事务（分镜级 diff + 快照回滚）、零依赖 MCP Server（16 工具 + prompts + stdio/HTTP 双传输 + 异步任务）
+- **可观测与一致性**：统一 `execute_stage` 让 Pipeline 与 LangGraph 行为一致；`run_report.json` 汇总「为什么这么剪」；`doctor` 在线健康检查；前端控制台可查看 Signal / 事务 / 运行报告并一键回滚
 - **依赖管理**：已迁移至 uv（`uv.lock` 锁文件 + `.venv`），`uv sync` / `uv run` 一键复现环境
 
 ## 后续可选（Roadmap）

@@ -942,11 +942,54 @@ def _prepare_bgm(ctx: Context, duration: float, workdir: Path) -> Path | None:
     return out
 
 
+def _retime_srt_for_cuts(srt_text: str, cuts: list[float], removed: float) -> str:
+    """把字幕时间轴从「未收缩的累加轴」重映射到「交叉淡化后的成片轴」。
+
+    成片在第 k 个接点前收缩了 k*removed 秒（removed = 每个接点的交叉淡化时长），
+    因此新时刻 = 旧时刻 - 已发生的收缩量。时间轴与 xfade 画面/音轨完全一致，
+    避免每过一个接点字幕就提前 removed 秒。
+    """
+    import re
+
+    def shift(ts: str) -> str:
+        h, m, rest = ts.split(":")
+        s, ms = rest.split(",")
+        t = int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+        removed_before = sum(r for c, r in zip(cuts, [removed] * len(cuts)) if c <= t)
+        t = max(0.0, t - removed_before)
+        total = int(round(t * 1000))
+        hh, total = divmod(total, 3600_000)
+        mm, total = divmod(total, 60_000)
+        ss, mmm = divmod(total, 1000)
+        return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
+
+    pattern = re.compile(
+        r"^(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})$", re.MULTILINE)
+    return pattern.sub(lambda m: f"{shift(m.group(1))} --> {shift(m.group(2))}", srt_text)
+
+
+def _srt_cut_points(durations: list[float], cross: float) -> list[float]:
+    """xfade 各接点在成片时间轴上的位置（第 k 个接点偏移 = sum(d[0..k-1]) - k*cross）。"""
+    cuts: list[float] = []
+    off = 0.0
+    for i in range(1, len(durations)):
+        off += durations[i - 1] - cross
+        cuts.append(off)
+    return cuts
+
+
 def _finalize_compose(ctx: Context, video_in: Path, voice_in: Path,
-                      workdir: Path, final: Path) -> None:
-    """烧录字幕 + （可选 BGM 人声闪避）混音 + 响度归一化 + faststart。"""
-    import shutil
-    shutil.copy(ctx.task_dir / "final.srt", workdir / "final.srt")
+                      workdir: Path, final: Path,
+                      cuts: list[float] | None = None,
+                      removed: float = 0.0) -> None:
+    """烧录字幕 + （可选 BGM 人声闪避）混音 + 响度归一化 + faststart。
+
+    cuts/removed 非空时表示成片经过 xfade 收缩，需同步重映射字幕时间轴。
+    """
+    srt_text = (ctx.task_dir / "final.srt").read_text(encoding="utf-8")
+    if cuts:
+        srt_text = _retime_srt_for_cuts(srt_text, cuts, removed)
+    (workdir / "final.srt").write_text(srt_text, encoding="utf-8")
     style = _subtitle_style(ctx.config)
     bgm = _prepare_bgm(ctx, ffprobe_duration(video_in), workdir)
     vf = f"subtitles=final.srt:force_style='{style}'"
@@ -1030,7 +1073,10 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     ffmpeg(["-i", silent.name, "-map", "0:a:0", "-c", "copy", voice.name], cwd=workdir)
 
     final = ctx.task_dir / "final.mp4"
-    _finalize_compose(ctx, silent, voice, workdir, final)
+    # xfade 收缩了 (n-1)*cross 秒，字幕必须用同一时间轴重映射，否则每过接点就漂移 cross 秒
+    cuts = _srt_cut_points(durations, cross) if xfade_ok else None
+    _finalize_compose(ctx, silent, voice, workdir, final,
+                      cuts=cuts, removed=cross if xfade_ok else 0.0)
     shutil.move(workdir / final.name, final)
     return final
 
