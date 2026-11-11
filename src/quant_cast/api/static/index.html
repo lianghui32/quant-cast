@@ -203,6 +203,15 @@
   .scene .head { font-size: 12px; color: var(--cyan); margin-bottom: 6px; }
   .scene .narration { font-size: 13px; line-height: 1.6; margin-top: 6px; }
   .scene img, .scene video { max-width: 100%; border-radius: 10px; margin-top: 8px; background: #000; }
+  .scene .mini { font-size: 11px; padding: 1px 8px; margin-left: 6px; }
+  .editform { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
+  .editform label { display: block; font-size: 11px; color: var(--muted); margin: 6px 0 2px; }
+  .editform input, .editform textarea, .editform select {
+    width: 100%; box-sizing: border-box; background: rgba(255,255,255,0.05); color: inherit;
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+  .editform textarea { font-family: ui-monospace, monospace; resize: vertical; }
+  .previewBox img { max-width: 70%; border: 1px solid var(--border); border-radius: 10px;
+    margin-top: 8px; display: block; }
   .kv { font-size: 13px; margin: 6px 0; }
   .kv b { color: var(--muted); font-weight: 500; margin-right: 6px; }
   .check { padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
@@ -851,8 +860,19 @@ async function loadActiveTab() {
     box.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
   }
 }
+const TRANSITIONS = ["auto", "fade", "dissolve", "fadeblack", "fadewhite",
+  "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright",
+  "slideup", "slidedown", "smoothleft", "smoothright", "smoothup", "smoothdown",
+  "circleopen", "circleclose", "circlecrop", "rectcrop", "horzopen", "horzclose",
+  "vertopen", "vertclose", "diagtl", "diagtr", "diagbl", "diagbr", "radial",
+  "pixelize", "zoomin", "hblur", "hlslice", "hrslice", "vuslice", "vdslice",
+  "squeezeh", "squeezev", "wipetl", "wipetr", "wipebl", "wipebr"];
+let storyboardData = null;          // 最近一次加载的分镜（编辑表单回填用）
+let resumeFromHint = "s6_compose";  // 最近一次编辑提示的重渲起点
+
 async function renderStoryboard() {
   const sb = await api(`/tasks/${selectedTaskId}/storyboard`);
+  storyboardData = sb;
   const scenes = (sb.scenes || []).map(s => {
     const time = s.start != null ? ` · ${s.start.toFixed(1)}s–${s.end.toFixed(1)}s` : "";
     const media = s.card_url ? `<img loading="lazy" src="${s.card_url}" alt="镜头卡片">`
@@ -862,14 +882,124 @@ async function renderStoryboard() {
     if (s.visual?.price) extra.push(`价格 ${escapeHtml(s.visual.price)}`);
     if (s.visual?.language) extra.push(`语言 ${escapeHtml(s.visual.language)}`);
     if (s.audio_duration) extra.push(`音频 ${s.audio_duration.toFixed(1)}s`);
+    if (s.transition && s.transition !== "auto") extra.push(`转场 ${escapeHtml(s.transition)}`);
     return `<div class="scene">
-      <div class="head">镜头 ${s.id} · ${s.type}${time}${extra.length ? " · " + extra.join(" · ") : ""}</div>
+      <div class="head">镜头 ${s.id} · ${s.type}${time}${extra.length ? " · " + extra.join(" · ") : ""}
+        <span style="float:right">
+          <button class="mini" onclick="previewScene(${s.id})">预览</button>
+          <button class="mini" onclick="toggleEditScene(${s.id})">编辑</button>
+          <button class="mini" onclick="deleteScene(${s.id})">删除</button>
+        </span></div>
       <div class="narration">${escapeHtml(s.narration || "（无口播）")}</div>
-      ${media}</div>`;
+      ${media}
+      <div class="previewBox" id="preview_${s.id}"></div>
+      <div class="editform" id="edit_${s.id}" hidden></div></div>`;
   }).join("");
   return `<div class="kv"><b>标题</b>${escapeHtml(sb.title || "")}</div>
           <div class="kv"><b>话题</b>${(sb.hashtags || []).map(h => "#" + escapeHtml(h)).join(" ")}</div>
+          <div class="kv"><button class="mini" onclick="rerenderStoryboard()">🔄
+            从 ${resumeFromHint} 重渲染</button>
+            <span style="font-size:11px;color:var(--muted)">编辑保存后会自动提示起点；改口播需重新配音</span></div>
           ${scenes || "<div class='empty'>暂无分镜</div>"}`;
+}
+
+function _visualRest(v, shown) {
+  const rest = {};
+  for (const [k, val] of Object.entries(v || {})) if (!shown.includes(k)) rest[k] = val;
+  return rest;
+}
+
+function toggleEditScene(id) {
+  const box = document.getElementById(`edit_${id}`);
+  if (!box.hidden) { box.hidden = true; return; }
+  const s = (storyboardData?.scenes || []).find(x => x.id === id);
+  if (!s) return toast("分镜数据未加载");
+  const shown = ["text", "heading", "body", "price"];
+  const rest = _visualRest(s.visual, shown);
+  const opt = (arr, cur) => arr.map(t =>
+    `<option value="${t}"${t === (cur || "auto") ? " selected" : ""}>${t}</option>`).join("");
+  box.innerHTML = `
+    <label>口播（改动会触发重新配音）</label>
+    <textarea id="e_narration_${id}" rows="3">${escapeHtml(s.narration || "")}</textarea>
+    <label>标题 heading · 正文 body · 主文本 text</label>
+    <input id="e_heading_${id}" value="${escapeHtml(s.visual?.heading || "")}">
+    <input id="e_body_${id}" style="margin-top:4px" value="${escapeHtml(s.visual?.body || "")}">
+    <input id="e_text_${id}" style="margin-top:4px" value="${escapeHtml(s.visual?.text || "")}">
+    <label>价格 price（电商镜头）</label>
+    <input id="e_price_${id}" value="${escapeHtml(s.visual?.price || "")}">
+    <label>时长 hint（秒，0.5–30；有配音的镜头以配音时长为准）</label>
+    <input id="e_dur_${id}" type="number" step="0.1" min="0.5" max="30"
+           value="${s.duration_hint ?? 4}">
+    <label>音色 voice_id（留空 = narrator）</label>
+    <input id="e_voice_${id}" value="${escapeHtml(s.voice_id || "narrator")}" placeholder="narrator">
+    <label>转场（进入本镜，与上一镜接缝处）</label>
+    <select id="e_trans_${id}">${opt(TRANSITIONS, s.transition)}</select>
+    <label>其余 visual 字段（JSON；stats/messages/latex 等）</label>
+    <textarea id="e_json_${id}" rows="4">${escapeHtml(JSON.stringify(rest, null, 1))}</textarea>
+    <div style="margin-top:8px">
+      <button class="mini" onclick="saveScene(${id})">保存</button>
+      <button class="mini" onclick="toggleEditScene(${id})">取消</button>
+    </div>`;
+  box.hidden = false;
+}
+
+async function saveScene(id) {
+  const val = (k) => document.getElementById(`${k}_${id}`).value;
+  let rest = {};
+  try { rest = JSON.parse(val("e_json") || "{}"); }
+  catch (e) { return toast("其余 visual 字段不是合法 JSON：" + e.message); }
+  const visual = { ...rest,
+    heading: val("e_heading"), body: val("e_body"),
+    text: val("e_text"), price: val("e_price") };
+  const fields = {
+    narration: val("e_narration"),
+    duration_hint: parseFloat(val("e_dur")) || 4,
+    voice_id: val("e_voice").trim() || "narrator",
+    transition: val("e_trans"),
+    visual,
+  };
+  try {
+    const r = await api(`/runs/${selectedTaskId}/storyboard`, {
+      method: "PATCH", body: JSON.stringify({ scene_id: id, op: "update", fields }),
+    });
+    resumeFromHint = r.resume_from;
+    toast(`镜头 ${id} 已保存（事务 #${r.seq}），建议从 ${r.resume_from} 重渲染`);
+    await loadActiveTab();
+  } catch (err) { toast("保存失败：" + err.message); }
+}
+
+async function deleteScene(id) {
+  if (!confirm(`确定删除镜头 ${id}？可通过事务日志回滚。`)) return;
+  try {
+    const r = await api(`/runs/${selectedTaskId}/storyboard`, {
+      method: "PATCH", body: JSON.stringify({ scene_id: id, op: "delete" }),
+    });
+    resumeFromHint = r.resume_from;
+    toast(`镜头 ${id} 已删除（事务 #${r.seq}），建议从 ${r.resume_from} 重渲染`);
+    await loadActiveTab();
+  } catch (err) { toast("删除失败：" + err.message); }
+}
+
+async function previewScene(id) {
+  const box = document.getElementById(`preview_${id}`);
+  box.innerHTML = "<div class='empty'>渲染中…</div>";
+  try {
+    const r = await api(`/runs/${selectedTaskId}/preview-card`, {
+      method: "POST", body: JSON.stringify({ scene_id: id }),
+    });
+    box.innerHTML = `<img src="${r.url}&t=${Date.now()}" alt="镜头 ${id} 预览">`;
+  } catch (err) { box.innerHTML = `<div class='empty'>${escapeHtml(err.message)}</div>`; }
+}
+
+async function rerenderStoryboard() {
+  try {
+    await api(`/tasks/${selectedTaskId}/resume`, {
+      method: "POST", body: JSON.stringify({ from_stage: resumeFromHint }),
+    });
+    toast(`已开始从 ${resumeFromHint} 重渲染`);
+    restartPolling();
+    setTimeout(() => { loadDetail(); loadRuns(); }, 400);
+  } catch (err) { toast("重渲染失败：" + err.message); }
 }
 async function renderQc() {
   const qc = await api(`/tasks/${selectedTaskId}/qc`);

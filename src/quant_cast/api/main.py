@@ -33,6 +33,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query
@@ -779,6 +780,183 @@ def rollback_and_resume(task_id: str, req: RollbackResumeRequest) -> dict:
                      args=(task_id, input_path, profile, opts), daemon=True).start()
     return {"rollback": plan,
             "resume": {"task_id": task_id, "from_stage": from_stage, "status": "queued"}}
+
+
+# ---------------- 分镜编辑器：字段级 PATCH + 单卡预览 ----------------
+
+_SCENE_FIELDS = {"narration", "duration_hint", "voice_id", "transition"}
+_VISUAL_FIELDS = {"text", "heading", "body", "latex", "code", "language",
+                  "highlight_lines", "points", "product_name", "price",
+                  "original_price", "image_path", "prompt", "avatar_video_path",
+                  "messages", "alert_title", "alert_body", "actions", "left",
+                  "right", "quote", "quote_sub", "stats", "output_text",
+                  "is_error", "caption"}
+
+
+class StoryboardEditRequest(BaseModel):
+    scene_id: int
+    op: str = "update"                    # update | delete
+    fields: dict[str, Any] = {}           # update: 场景字段与/或 visual 子字段
+
+
+class PreviewCardRequest(BaseModel):
+    scene_id: int
+    set_overrides: list[str] | None = None   # style 点路径覆盖，同 render-one --set
+
+
+def _resume_hint(changed: list[str]) -> str:
+    """口播/音色/时长变更会改变时间轴，需从 s5 重跑；纯视觉变更从 s6 重渲即可。"""
+    return ("s5_tts" if {"narration", "voice_id", "duration_hint"} & set(changed)
+            else "s6_compose")
+
+
+def _set_style_paths(style: dict, pairs: list[str]) -> None:
+    """把 `a.b.c=value` 形式的样式覆盖写入 style 字典（路径/键不存在时 400）。"""
+    for pair in pairs:
+        if "=" not in pair:
+            raise HTTPException(400, f"覆盖需 key=value 格式: {pair}")
+        key, val = pair.split("=", 1)
+        node = style
+        keys = key.split(".")
+        for k in keys[:-1]:
+            if not isinstance(node.get(k), dict):
+                raise HTTPException(400, f"覆盖路径不存在: {key}")
+            node = node[k]
+        if keys[-1] not in node:
+            raise HTTPException(
+                400, f"覆盖键不存在: {key}（可用键见 configs/styles/*.yaml）")
+        try:
+            node[keys[-1]] = json.loads(val)     # 数字/布尔/数组按 JSON 解析
+        except ValueError:
+            node[keys[-1]] = val                 # 其余按原始字符串
+
+
+@app.patch("/runs/{task_id}/storyboard")
+def patch_storyboard(task_id: str, req: StoryboardEditRequest) -> dict:
+    """字段级分镜编辑（人工微调的唯一入口）：白名单校验 + EditCommand 事务留痕。
+
+    变更写回 storyboard.json（唯一事实源），并作为一个伪阶段记入事务日志，
+    可用既有 /tasks/{id}/rollback 回滚；返回 resume_from 提示重渲起点
+    （口播/音色/时长变了 → s5_tts 重配音；纯视觉 → s6_compose 直接重渲）。
+    """
+    from pydantic import ValidationError
+
+    from ..core.schemas import ALLOWED_TRANSITIONS, Storyboard
+
+    if not _runs_dir(task_id).exists():
+        raise HTTPException(404, "任务不存在")
+    active = _get_task(task_id)
+    if active and active.get("status") in ("queued", "running"):
+        raise HTTPException(409, "任务正在运行，无法编辑分镜")
+    sb_file = _runs_dir(task_id) / "storyboard.json"
+    if not sb_file.exists():
+        raise HTTPException(404, "任务还没有 storyboard.json（先跑完 s2）")
+
+    sb = json.loads(sb_file.read_text(encoding="utf-8"))
+    scenes = sb.get("scenes") or []
+    scene = next((s for s in scenes if s.get("id") == req.scene_id), None)
+    if scene is None:
+        raise HTTPException(404, f"分镜中不存在场景 {req.scene_id}"
+                                 f"（可用：{[s.get('id') for s in scenes]}）")
+
+    if req.op == "delete":
+        if len(scenes) <= 1:
+            raise HTTPException(400, "至少保留一个镜头，可改用编辑而非删除")
+        sb["scenes"] = [s for s in scenes if s.get("id") != req.scene_id]
+        for i, s in enumerate(sb["scenes"], 1):
+            s["id"] = i                          # 重编号，保持 1..n 连续
+        changed = ["scene_deleted"]
+        resume_from = "s5_tts"                   # 时间轴变化，需重跑配音与合成
+    elif req.op == "update":
+        unknown = set(req.fields) - _SCENE_FIELDS - {"visual"}
+        if unknown:
+            raise HTTPException(400, f"不允许编辑的字段: {sorted(unknown)}（可用: "
+                                     f"{sorted(_SCENE_FIELDS | {'visual'})}）")
+        visual_fields = req.fields.get("visual") or {}
+        bad_visual = set(visual_fields) - _VISUAL_FIELDS
+        if bad_visual:
+            raise HTTPException(400, f"不允许编辑的 visual 字段: {sorted(bad_visual)}")
+        if "narration" in req.fields and not str(req.fields["narration"]).strip():
+            raise HTTPException(400, "口播不能改为空（删除镜头请用 op=delete）")
+        if "transition" in req.fields:
+            t = str(req.fields["transition"]).strip().lower() or "auto"
+            if t != "auto" and t not in ALLOWED_TRANSITIONS:
+                raise HTTPException(
+                    400, f"未知转场 {t!r}（可用见 core/schemas.py ALLOWED_TRANSITIONS）")
+            req.fields["transition"] = t
+        if "duration_hint" in req.fields:
+            try:
+                d = float(req.fields["duration_hint"])
+            except (TypeError, ValueError):
+                raise HTTPException(400, "duration_hint 必须是数字")
+            if not 0.5 <= d <= 30:
+                raise HTTPException(400, "duration_hint 需在 0.5–30 秒之间")
+            req.fields["duration_hint"] = d
+        for key, val in req.fields.items():
+            if key == "visual":
+                scene.setdefault("visual", {}).update(val)
+            else:
+                scene[key] = val
+        changed = sorted(req.fields.keys())
+        resume_from = _resume_hint(changed)
+    else:
+        raise HTTPException(400, f"未知 op={req.op}（update | delete）")
+
+    # schema 级兜底校验（转场白名单 / 镜头枚举 / 字段类型），未通过不落盘
+    try:
+        Storyboard.model_validate_json(json.dumps(sb, ensure_ascii=False))
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        loc = ".".join(str(x) for x in first.get("loc", []))
+        raise HTTPException(400, f"修改后的分镜未通过 schema 校验（{loc}）: {first.get('msg')}")
+
+    journal = _journal_for(task_id)
+    journal.start("edit_storyboard")
+    sb_file.write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
+    rec = journal.commit("edit_storyboard")
+    return {"ok": True, "seq": rec.seq, "changed": changed,
+            "resume_from": resume_from, "snapshot": rec.snapshot}
+
+
+@app.post("/runs/{task_id}/preview-card")
+def preview_card(task_id: str, req: PreviewCardRequest) -> dict:
+    """单镜头卡片预览（秒级，不触发 LLM/TTS/合成）：返回 /runs/{id}/file 可访问 URL。"""
+    from ..core.schemas import Storyboard
+    from ..stages.s6_compose import CardRenderer
+
+    if not _runs_dir(task_id).exists():
+        raise HTTPException(404, "任务不存在")
+    sb_file = _runs_dir(task_id) / "storyboard.json"
+    if not sb_file.exists():
+        raise HTTPException(404, "任务还没有 storyboard.json（先跑完 s2）")
+    storyboard = Storyboard.model_validate_json(sb_file.read_text(encoding="utf-8"))
+    scene = next((s for s in storyboard.scenes if s.id == req.scene_id), None)
+    if scene is None:
+        raise HTTPException(404, f"分镜中不存在场景 {req.scene_id}")
+
+    profile = "quant_sci"
+    try:
+        profile = TaskState.load(_runs_dir(task_id)).profile
+    except Exception:  # noqa: BLE001 - 老任务无状态文件用默认 profile
+        pass
+    config = load_config(profile)
+    style = config.raw.setdefault("style_data", {})
+    if req.set_overrides:
+        _set_style_paths(style, req.set_overrides)
+
+    out_dir = _runs_dir(task_id) / "preview"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"scene_{req.scene_id:02d}.png"
+    try:
+        renderer = CardRenderer(style, int(config.raw["video"]["width"]),
+                                int(config.raw["video"]["height"]),
+                                corner_badge=str(config.profile.get("corner_badge", "")))
+        renderer.render(scene, out_path,
+                        progress=(storyboard.scenes.index(scene) + 1,
+                                  len(storyboard.scenes)))
+    except Exception as exc:  # noqa: BLE001 - 常见为缺中文字体，给出友好报错
+        raise HTTPException(400, f"单卡渲染失败: {exc}")
+    return {"scene_id": req.scene_id, "url": f"/runs/{task_id}/file?name=preview/{out_path.name}"}
 
 
 # ---------------- 历史产物浏览 ----------------
