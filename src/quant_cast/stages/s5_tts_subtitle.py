@@ -1,11 +1,17 @@
 """s5 配音与字幕：逐场景 TTS → 真实时长回填 storyboard → 生成全局 SRT。
 
 音画同步关键实践：画面时长以音频实际时长为准，而非脚本估算。
+多角色对话分音：聊天框镜头（narration 为空且 visual.messages 非空）按
+profile.voice_speakers 的 speaker→voice 映射逐句换音色合成，段内拼接为单条
+音频；带旁白的混合内容镜头保持单音色读旁白（旁白是唯一事实，不丢内容）。
 """
 from __future__ import annotations
 
+from pathlib import Path
+
+from ..core.media import ffprobe_duration
 from ..core.pipeline import Context
-from ..core.schemas import Storyboard
+from ..core.schemas import Scene, Storyboard
 from ..providers.tts import create_tts
 from ..providers.tts.base import SubtitleCue
 
@@ -38,6 +44,59 @@ def _merge_cues(cues: list[SubtitleCue], max_chars: int) -> list[SubtitleCue]:
     return merged
 
 
+def _dialogue_lines(scene: Scene) -> list[tuple[str, str]]:
+    """聊天框镜头的 (speaker, text) 对话分段（visual.messages 非空时）。"""
+    return [(str(m.get("speaker") or ""), str(m.get("text") or ""))
+            for m in (scene.visual.messages or [])
+            if str(m.get("text") or "").strip()]
+
+
+def _synthesize_dialogue(tts, lines: list[tuple[str, str]], voices: dict,
+                         speaker_map: dict, out_path: Path,
+                         max_chars: int) -> tuple[float, list[SubtitleCue]]:
+    """多角色对话合成：逐句换音色，段内拼接为单条音频；cue 首行带说话人前缀。
+
+    返回（累计时长, 场景相对时间的 cue 列表）。未映射 speaker 回退 narrator。
+    """
+    import shutil
+    import tempfile
+
+    segments: list[Path] = []
+    cues: list[SubtitleCue] = []
+    cursor = 0.0
+    with tempfile.TemporaryDirectory(prefix="qc_dlg_") as tmp:
+        tmp_dir = Path(tmp)
+        for i, (speaker, text) in enumerate(lines):
+            voice_id = speaker_map.get(speaker, "narrator")
+            res = tts.synthesize(text, tmp_dir / f"seg_{i:02d}.mp3",
+                                 voice=voices.get(voice_id) or voices.get("narrator"))
+            merged = _merge_cues(res.cues, max_chars)
+            if merged and speaker:
+                merged[0] = SubtitleCue(start=merged[0].start, end=merged[0].end,
+                                        text=f"{speaker}：{merged[0].text}")
+            cues.extend(SubtitleCue(start=c.start + cursor, end=c.end + cursor,
+                                    text=c.text) for c in merged)
+            cursor += res.duration
+            segments.append(Path(res.audio_path))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if len(segments) == 1:
+            shutil.copy(segments[0], out_path)
+        else:
+            # 段间拼接：同 provider 输出规格一致，concat copy 与 _concat_audio 同款口径
+            lst = out_path.parent / f"{out_path.stem}_list.txt"
+            lst.write_text("".join(f"file '{p}'\n" for p in segments), encoding="utf-8")
+            ffmpeg_concat(lst, out_path)
+            lst.unlink()
+    return cursor, cues
+
+
+def ffmpeg_concat(lst: Path, out_path: Path) -> None:
+    """把分段清单无损拼接为单条音频（延迟导入避免测试桩环境强依赖）。"""
+    from ..core.media import ffmpeg
+    ffmpeg(["-f", "concat", "-safe", "0", "-i", lst.name, "-c", "copy",
+            out_path.name], cwd=lst.parent)
+
+
 def run(ctx: Context) -> None:
     storyboard = Storyboard.model_validate_json(
         ctx.artifact("storyboard.json").read_text(encoding="utf-8"))
@@ -45,13 +104,32 @@ def run(ctx: Context) -> None:
     max_chars = ctx.config["subtitle"].get("max_chars_per_line", 14)
     # 多角色配音：scene.voice_id → profile.voices 映射（narrator 为默认音色）
     voices = ctx.config.profile.get("voices", {})
+    # 对话分音：speaker 显示名 → voices 音色键；仅 narration 为空的纯对话镜头启用
+    speaker_map = ctx.config.profile.get("voice_speakers", {}) or {}
 
     audio_dir = ctx.task_dir / "audio"
     all_cues: list[SubtitleCue] = []
     cursor = 0.0
 
     for scene in storyboard.scenes:
-        if not scene.narration.strip():
+        lines = _dialogue_lines(scene) if speaker_map else []
+        if lines and not scene.narration.strip():
+            # 纯对话镜头：逐句换音色合成（字幕首行带说话人前缀）
+            audio_path = audio_dir / f"scene_{scene.id:02d}.mp3"
+            duration, cues = _synthesize_dialogue(
+                tts, lines, voices, speaker_map, audio_path, max_chars)
+            scene.audio_path = str(audio_path)
+            try:
+                probed = ffprobe_duration(audio_path)
+                if probed > 0:
+                    duration = probed      # 拼接后以真实文件时长为准
+            except Exception as exc:  # noqa: BLE001 - 探测失败退回累计时长
+                ctx.logger.warning("对话音频时长探测失败，使用累计时长（%s）", exc)
+            scene.audio_duration = duration
+            for cue in cues:
+                all_cues.append(SubtitleCue(start=cue.start + cursor,
+                                            end=cue.end + cursor, text=cue.text))
+        elif not scene.narration.strip():
             # 无口播镜头：使用时长占位，生成静默间隔
             scene.audio_duration = scene.duration_hint
         else:

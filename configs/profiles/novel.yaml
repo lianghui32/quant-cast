@@ -6,6 +6,8 @@ prompt_pack: novel
 style: quant_dark
 voices:
   narrator: zh-CN-YunxiNeural
+voice_speakers:                     # 纯对话镜头分音示例；未映射 speaker 回退 narrator
+  我: narrator
 scene_types: [hook_text, illustration, text_card, chat_dialogue, split_screen, quote_card, cta_end]
 cover_illustration: true          # 章节封面走 AI 配图（无 key 时自动降级占位图）
 transitions:                      # 镜头接缝转场池：推文快切节奏，轻滑动为主

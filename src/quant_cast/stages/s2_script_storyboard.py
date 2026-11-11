@@ -121,6 +121,21 @@ def resolve_transitions(storyboard: Storyboard, pool: list[str]) -> Storyboard:
     return storyboard
 
 
+def resolve_voices(storyboard: Storyboard, voices_by_type: dict[str, str]) -> Storyboard:
+    """按镜头类型给分镜分配音色（s2 收口，与 resolve_transitions 同款模式）。
+
+    - LLM 显式指定的 voice_id（非默认 narrator）优先，不覆盖；
+    - 其余镜头按 voice_by_scene_type 映射取值，未声明的类型保持 narrator；
+    - 映射缺省（Profile 未启用多音色）时不动任何镜头。
+    """
+    if not voices_by_type:
+        return storyboard
+    for sc in storyboard.scenes:
+        if sc.voice_id == "narrator":
+            sc.voice_id = voices_by_type.get(sc.type.value, "narrator")
+    return storyboard
+
+
 # ---------- 本地确定性降级构建器（无 key / CI / LLM 输出异常时使用） ----------
 
 def _sections(article: ArticleDoc) -> list[tuple[str, list[Block]]]:
@@ -538,6 +553,7 @@ def _build_scenes(data: dict, default_title: str) -> Storyboard:
                 id=len(scenes) + 1,
                 type=SceneType(s.get("type")),
                 narration=str(s.get("narration") or ""),
+                voice_id=str(s.get("voice_id") or "narrator") or "narrator",
                 visual=SceneVisual.model_validate(visual),
             ))
         except Exception:  # noqa: BLE001 - 单个非法镜头跳过，由下方空校验兜底
@@ -580,6 +596,8 @@ def run(ctx: Context) -> None:
     # 转场池：Profile 级优先，回退全局 video.transition_pool；空池 = 全 fade（兼容旧行为）
     pool = list(cfg.profile.get("transitions", {}).get("pool")
                 or cfg["video"].get("transition_pool") or [])
+    # 多音色：镜头类型 → 音色键映射（LLM 显式 voice_id 优先；缺省不动任何镜头）
+    voices_by_type = dict(cfg.profile.get("voice_by_scene_type") or {})
 
     # —— 代码演示分支 ——
     if parser == "code_file":
@@ -605,6 +623,7 @@ def run(ctx: Context) -> None:
             storyboard = local_code_storyboard(result, script, cta_text=cta_text,
                                                code_preview_lines=preview_lines)
         storyboard = resolve_transitions(storyboard, pool)
+        storyboard = resolve_voices(storyboard, voices_by_type)
         (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
         ctx.save_json_artifact("storyboard.json", storyboard)
         return
@@ -632,6 +651,7 @@ def run(ctx: Context) -> None:
                 product, script, disclaimer,
                 avatar_talking=bool(cfg.profile.get("avatar_talking")))
         storyboard = resolve_transitions(storyboard, pool)
+        storyboard = resolve_voices(storyboard, voices_by_type)
         (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
         ctx.save_json_artifact("storyboard.json", storyboard)
         return
@@ -669,5 +689,6 @@ def run(ctx: Context) -> None:
     # 不存在文件的 CHART 镜头——事实素材宁缺毋滥
     storyboard = _inject_figure_scenes(storyboard, article)
     storyboard = resolve_transitions(storyboard, pool)
+    storyboard = resolve_voices(storyboard, voices_by_type)
     (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
     ctx.save_json_artifact("storyboard.json", storyboard)
