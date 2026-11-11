@@ -6,12 +6,20 @@ prompt_pack: creator_story
 style: quant_dark
 voices:
   narrator: zh-CN-YunxiNeural
-  hr: zh-CN-XiaoxiaoNeural          # 对话角色预留（多角色 TTS 用）
+  hr: zh-CN-XiaoxiaoNeural          # 对话角色（多角色 TTS 用）
   mom: zh-CN-XiaoyiNeural
+voice_speakers:                     # 聊天框 speaker 显示名 → voices 音色键（纯对话镜头分音）
+  HR: hr
+  我: narrator
+  妈妈: mom
+voice_by_scene_type:                # 场景级音色：金句用另一音色强调（LLM 显式 voice_id 优先）
+  quote_card: mom
 scene_types: [hook_text, stat_card, chat_dialogue, system_alert, split_screen,
               quote_card, text_card, illustration, disclaimer, cta_end]
 cover_illustration: false          # 人设号以卡片情景再现为主，AI 配图按需（分镜里出 illustration 镜头）
 corner_badge: "个人经历分享，不构成投资建议"   # 片头起常驻右上角合规角标
+transitions:                       # 镜头接缝转场池：叙事节奏，滑动为主、金句圆形揭示
+  pool: [slideleft, circleopen, wipeup]
 script:
   max_narration_chars: 400         # 人设号叙事体，约 90 秒口播
   hook_hint: "前 3 秒钩子：数字战绩/反差自嘲/悬念提问"

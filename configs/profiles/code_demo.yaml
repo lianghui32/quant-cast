@@ -9,6 +9,8 @@ voices:
   narrator: zh-CN-YunxiNeural
 scene_types: [hook_text, code_output, chart, code, cta_end]
 cover_illustration: false
+transitions:                      # 镜头接缝转场池：技术感平滑擦除 + 滑动
+  pool: [smoothleft, slideup, wipeleft]
 script:
   max_narration_chars: 320          # 约 70-80 秒口播
   hook_hint: "前 3 秒钩子：策略收益/胜率等惊艳数据，制造信息差"

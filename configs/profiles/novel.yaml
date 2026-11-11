@@ -8,6 +8,8 @@ voices:
   narrator: zh-CN-YunxiNeural
 scene_types: [hook_text, illustration, text_card, chat_dialogue, split_screen, quote_card, cta_end]
 cover_illustration: true          # 章节封面走 AI 配图（无 key 时自动降级占位图）
+transitions:                      # 镜头接缝转场池：推文快切节奏，轻滑动为主
+  pool: [wipeleft, slideup, slideright]
 qc_rules: [sensitive_words]
 script:
   max_narration_chars: 400         # 单集约 80-90 秒口播
