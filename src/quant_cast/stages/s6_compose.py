@@ -981,6 +981,59 @@ def _prepare_bgm(ctx: Context, duration: float, workdir: Path) -> Path | None:
     return out
 
 
+# 接缝音效：进入镜头类型 → 音效名；None = 该镜头不加（免责压轴要稳，不点缀）。
+# 资产为程序合成免版权素材（scripts/make_sfx.py），缺失时 fail-soft 跳过。
+SFX_BY_SCENE_TYPE: dict[str, str | None] = {
+    "price_tag": "pop",
+    "cta_end": "pop",
+    "summary": "ding",
+    "disclaimer": None,
+}
+DEFAULT_SFX = "whoosh"          # 其余镜头接缝默认 whoosh
+
+
+def _sfx_marks(storyboard: Storyboard, durations: list[float],
+               shrunk: bool, cross: float) -> list[tuple[str, float]]:
+    """每个接缝的音效事件（音效名, 成片时间轴秒）。
+
+    shrunk=True 表示成片经过 xfade 收缩，接点在收缩轴上（与字幕重映射同口径）；
+    否则为硬切/拼接轴（接点在累加起点）。首镜无接缝；
+    <0.2s 的极早接点跳过（贴片头音效只会显吵）。
+    """
+    marks: list[tuple[str, float]] = []
+    off = 0.0
+    for i in range(1, len(durations)):
+        off += durations[i - 1] - (cross if shrunk else 0.0)
+        kind = SFX_BY_SCENE_TYPE.get(storyboard.scenes[i].type.value, DEFAULT_SFX)
+        if kind and off > 0.2:
+            marks.append((kind, off))
+    return marks
+
+
+def _sfx_mix_plan(sfx_marks: list[tuple[str, float]], first_input: int,
+                  volume: float, logger=None) -> tuple[list[Path], list[str], list[str]]:
+    """把音效事件编译为 ffmpeg 输入与 filter 链。
+
+    返回（追加输入文件, filter 链, amix 标签）：每个事件占一个输入（资产极小），
+    adelay 到接缝点。资产缺失 fail-soft：warn 后跳过该事件，绝不阻断成片。
+    """
+    extra: list[Path] = []
+    chains: list[str] = []
+    labels: list[str] = []
+    for kind, sec in sfx_marks:
+        src = PROJECT_ROOT / "assets" / "sfx" / f"{kind}.m4a"
+        if not src.exists():
+            if logger:
+                logger.warning("音效资产缺失，跳过: %s", src)
+            continue
+        idx = first_input + len(extra)
+        extra.append(src)
+        chains.append(f"[{idx}:a]volume={volume:.2f},adelay={int(sec * 1000)}:all=1"
+                      f"[e{len(labels)}]")
+        labels.append(f"[e{len(labels)}]")
+    return extra, chains, labels
+
+
 def _retime_srt_for_cuts(srt_text: str, cuts: list[float], removed: float) -> str:
     """把字幕时间轴从「未收缩的累加轴」重映射到「交叉淡化后的成片轴」。
 
@@ -1020,10 +1073,13 @@ def _srt_cut_points(durations: list[float], cross: float) -> list[float]:
 def _finalize_compose(ctx: Context, video_in: Path, voice_in: Path,
                       workdir: Path, final: Path,
                       cuts: list[float] | None = None,
-                      removed: float = 0.0) -> None:
-    """烧录字幕 + （可选 BGM 人声闪避）混音 + 响度归一化 + faststart。
+                      removed: float = 0.0,
+                      sfx_marks: list[tuple[str, float]] | None = None) -> None:
+    """烧录字幕 + （可选 BGM 人声闪避 / 接缝音效）混音 + 响度归一化 + faststart。
 
-    cuts/removed 非空时表示成片经过 xfade 收缩，需同步重映射字幕时间轴。
+    cuts/removed 非空时表示成片经过 xfade 收缩，需同步重映射字幕时间轴；
+    sfx_marks 为接缝音效事件（见 _sfx_marks），人声永远排在 amix 首位
+    （duration=first 口径），音效在其后叠加。
     """
     srt_text = (ctx.task_dir / "final.srt").read_text(encoding="utf-8")
     if cuts:
@@ -1036,16 +1092,43 @@ def _finalize_compose(ctx: Context, video_in: Path, voice_in: Path,
     enc = ["-c:v", "libx264", "-crf", crf, "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
 
+    # 接缝音效：enabled 开关 + 音量（点缀宜轻）；每个事件一个输入，adelay 到接缝点
+    sfx_cfg = ctx.config.get("sfx", {})
+    sfx_vol = float(sfx_cfg.get("volume", 0.25))
+    marks = list(sfx_marks or [])
+    if marks and not sfx_cfg.get("enabled", True):
+        marks = []
+    sfx_paths, sfx_chains, sfx_labels = _sfx_mix_plan(
+        marks, 2 + (1 if bgm else 0), sfx_vol, logger=ctx.logger)
+    sfx_input_args: list[str] = []
+    for p in sfx_paths:
+        sfx_input_args += ["-i", str(p)]
+
     if bgm:
         vol = float(ctx.config.get("bgm", {}).get("volume", 0.35))
-        # 人声（[1:a]）作为 sidechain 触发 BGM 闪避；闪避后压到 vol，再与人声混合
-        fc = ("[1:a]asplit=2[voice][sc];"
-              "[2:a][sc]sidechaincompress=threshold=0.05:ratio=6:attack=10:release=300[duck];"
-              f"[duck]volume={vol}[duckv];"
-              "[voice][duckv]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix];"
-              "[mix]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100[aout]")
+        # 人声（[1:a]）作为 sidechain 触发 BGM 闪避；闪避后压到 vol，再与人声、音效混合
+        parts = ["[1:a]asplit=2[voice][sc]",
+                 "[2:a][sc]sidechaincompress=threshold=0.05:ratio=6:attack=10:release=300[duck]",
+                 f"[duck]volume={vol}[duckv]",
+                 *sfx_chains,
+                 f"[voice][duckv]{''.join(sfx_labels)}"
+                 f"amix=inputs={2 + len(sfx_labels)}:duration=first:"
+                 "dropout_transition=0:normalize=0[mix]",
+                 "[mix]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100[aout]"]
+        fc = ";".join(parts)
         ffmpeg(["-i", video_in.name, "-i", voice_in.name, "-i", bgm.name,
+                *sfx_input_args,
                 "-filter_complex", fc, "-map", "0:v:0", "-map", "[aout]",
+                "-vf", vf, *enc, final.name], cwd=workdir)
+    elif sfx_chains:
+        # 无 BGM 但有音效：filter_complex 混音（人声首位，duration=first 口径不变）
+        parts = [*sfx_chains,
+                 f"[1:a]{''.join(sfx_labels)}"
+                 f"amix=inputs={1 + len(sfx_labels)}:duration=first:"
+                 "dropout_transition=0:normalize=0[mix]",
+                 "[mix]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=44100[aout]"]
+        ffmpeg(["-i", video_in.name, "-i", voice_in.name, *sfx_input_args,
+                "-filter_complex", ";".join(parts), "-map", "0:v:0", "-map", "[aout]",
                 "-vf", vf, *enc, final.name], cwd=workdir)
     else:
         ffmpeg(["-i", video_in.name, "-i", voice_in.name,
@@ -1121,7 +1204,9 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     # xfade 收缩了 (n-1)*cross 秒，字幕必须用同一时间轴重映射，否则每过接点就漂移 cross 秒
     cuts = _srt_cut_points(durations, cross) if xfade_ok else None
     _finalize_compose(ctx, silent, voice, workdir, final,
-                      cuts=cuts, removed=cross if xfade_ok else 0.0)
+                      cuts=cuts, removed=cross if xfade_ok else 0.0,
+                      sfx_marks=_sfx_marks(storyboard, durations,
+                                           shrunk=xfade_ok, cross=cross))
     shutil.move(workdir / final.name, final)
     return final
 
@@ -1185,7 +1270,11 @@ def _run_remotion(ctx: Context, storyboard: Storyboard, workdir: Path) -> Path:
 
     audio = _concat_audio(ctx, storyboard, workdir)
     final = ctx.task_dir / "final.mp4"
-    _finalize_compose(ctx, workdir / silent.name, audio, workdir, final)
+    # Remotion 为 Series 硬切拼接（无收缩），音效按累加起点放
+    durations = [s.audio_duration or s.duration_hint for s in storyboard.scenes]
+    _finalize_compose(ctx, workdir / silent.name, audio, workdir, final,
+                      sfx_marks=_sfx_marks(storyboard, durations,
+                                           shrunk=False, cross=0.0))
     shutil.move(workdir / final.name, final)
     return final
 

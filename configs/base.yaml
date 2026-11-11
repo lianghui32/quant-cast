@@ -34,6 +34,10 @@ bgm:
   path: ${BGM_PATH:assets/bgm/ambient_pad.m4a}  # 内置免版权氛围垫乐（程序合成，无第三方版权）；留空则不启用
   volume: 0.2            # BGM 混合音量（相对人声），垫乐宜轻不宜抢
 
+sfx:
+  enabled: true          # 接缝音效：转场 whoosh / 价格与 CTA pop / 总结 ding（程序合成免版权，scripts/make_sfx.py）
+  volume: 0.25           # 音效混合音量（相对人声），点缀宜轻不压人声
+
 video:
   width: 1080
   height: 1920            # 9:16 竖屏

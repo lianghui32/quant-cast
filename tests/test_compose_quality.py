@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from quant_cast.core.config import load_config
-from quant_cast.core.schemas import Scene, SceneType, SceneVisual
+from quant_cast.core.schemas import Scene, SceneType, SceneVisual, Storyboard
 from quant_cast.stages.s6_compose import CardRenderer, _hex_luma, _subtitle_style
 
 
@@ -249,6 +249,51 @@ def test_joint_transitions_and_fade_flags():
     assert fout == [False, True, True]   # 镜1→slideup 接缝 → 镜1 无淡出；末镜淡出恒开
     fin1, fout1 = _fade_flags([Scene(id=1, type=SceneType.TEXT_CARD)])
     assert fin1 == [True] and fout1 == [True]
+
+
+def test_default_sfx_assets_available():
+    """P1-C：接缝音效默认启用，三个免版权资产随仓库存在，音量是点缀级。"""
+    from quant_cast.core.config import load_config
+    from quant_cast.stages.s6_compose import PROJECT_ROOT
+
+    cfg = load_config("quant_sci")
+    assert cfg["sfx"].get("enabled", True), "sfx 默认应启用"
+    assert float(cfg["sfx"].get("volume", 0.25)) <= 0.35, "音效应是点缀，不压人声"
+    for kind in ("whoosh", "pop", "ding"):
+        assert (PROJECT_ROOT / "assets" / "sfx" / f"{kind}.m4a").exists()
+
+
+def test_sfx_marks_mapping():
+    """P1-C：接缝音效按「进入镜头」类型映射；免责镜头跳过；收缩轴/拼接轴位置正确。"""
+    from quant_cast.stages.s6_compose import _sfx_marks
+
+    sb = Storyboard(title="t", scenes=[
+        Scene(id=1, type=SceneType.HOOK_TEXT),
+        Scene(id=2, type=SceneType.PRICE_TAG),    # pop
+        Scene(id=3, type=SceneType.TEXT_CARD),    # whoosh（默认）
+        Scene(id=4, type=SceneType.DISCLAIMER),   # None → 跳过
+        Scene(id=5, type=SceneType.SUMMARY),      # ding
+    ])
+    durations = [3.0, 4.0, 5.0, 4.0, 3.0]
+    assert _sfx_marks(sb, durations, shrunk=True, cross=0.4) == [
+        ("pop", 2.6), ("whoosh", 6.2), ("ding", 14.4)]      # 收缩轴（同 xfade 接点）
+    assert _sfx_marks(sb, durations, shrunk=False, cross=0.0) == [
+        ("pop", 3.0), ("whoosh", 7.0), ("ding", 16.0)]      # 拼接轴（累加起点）
+
+
+def test_sfx_mix_plan():
+    """P1-C：音效事件编译为输入+filter 链；资产缺失 fail-soft 跳过，不阻断。"""
+    from quant_cast.stages.s6_compose import _sfx_mix_plan
+
+    extra, chains, labels = _sfx_mix_plan(
+        [("whoosh", 1.0), ("pop", 2.5), ("whoosh", 3.0)], 2, 0.25)
+    assert len(extra) == 3 and all(p.exists() for p in extra)
+    assert chains == ["[2:a]volume=0.25,adelay=1000:all=1[e0]",
+                      "[3:a]volume=0.25,adelay=2500:all=1[e1]",
+                      "[4:a]volume=0.25,adelay=3000:all=1[e2]"]
+    assert labels == ["[e0]", "[e1]", "[e2]"]
+    # 未知音效名（资产缺失）→ 静默降级为空计划
+    assert _sfx_mix_plan([("boom", 1.0)], 2, 0.25) == ([], [], [])
 
 
 def test_default_bgm_asset_available():
