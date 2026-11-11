@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import mimetypes
 import re
 import threading
@@ -54,6 +55,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# 可选 API 令牌：设置 QUANT_CAST_API_TOKEN 后，除控制台首页外所有端点要求
+# X-API-Token 头——本地单机（127.0.0.1）不必设；一旦把端口暴露到内网/公网/
+# 隧道（本服务承载因子工厂会员资料），必须设置，否则任何人都可拉取资料。
+@app.middleware("http")
+async def _token_gate(request, call_next):
+    import os
+
+    token = os.getenv("QUANT_CAST_API_TOKEN", "").strip()
+    if token and request.url.path != "/":
+        provided = request.headers.get("X-API-Token", "")
+        if provided != token:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse({"detail": "需要 X-API-Token"}, status_code=401)
+    return await call_next(request)
+
+
 # 任务表：内存 + 磁盘 JSON 持久化（零外部依赖，重启不丢状态；生产可换 Redis 队列）
 TASKS: dict[str, dict] = {}
 _LOCK = threading.RLock()
@@ -76,6 +94,16 @@ _AVATAR_PROVIDERS = ["mock", "heygen"]
 
 
 # ---------------- 路径工具 ----------------
+
+_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _check_task_id(task_id: str) -> str:
+    """task_id 只允许安全字符：否则「..」等值会把文件端点的基目录抬出任务区。"""
+    if not _TASK_ID_RE.match(task_id or "") or task_id in (".", ".."):
+        raise HTTPException(400, "非法任务 id")
+    return task_id
+
 
 def _runs_dir(task_id: str) -> Path:
     return PROJECT_ROOT / "data" / "runs" / task_id
@@ -159,6 +187,14 @@ class ResumeRequest(BaseModel):
 class SaveEnvRequest(BaseModel):
     """保存到全局 .env 的字段（仅白名单内字段会被接受，其余忽略）。"""
     values: dict[str, str] = {}
+
+
+class FFRequest(BaseModel):
+    """因子工厂内容包：粘贴因子 id / 战法 id（或 auto 自动选题）→ 导出 + 全流水线。"""
+    program: str = "factor_focus"       # factor_focus | strategy_focus
+    target: str = "auto"                # 因子 id / 战法 sid / auto
+    douyin_safe: bool = True            # 抖音安全模式（个股匿名化，默认开）
+    task_id: str | None = None
 
 
 # ---------------- 配置覆盖 ----------------
@@ -425,6 +461,99 @@ def submit_video(req: SubmitRequest) -> dict:
     return {"task_id": task_id, "status": "queued"}
 
 
+# ---------------- 因子工厂内容包（跨仓库导出 + 本流水线） ----------------
+
+_FF_TIMEOUT_S = 900  # 首次因子绩效/信号回测可能是分钟级（B/C 各自缓存后秒回）
+
+
+def _ff_dir() -> Path:
+    """因子工厂仓库位置：环境变量 QUANT_CAST_FF_DIR，缺省本机开发路径。"""
+    import os
+
+    d = Path(os.getenv("QUANT_CAST_FF_DIR", "D:/Axm/股票助手/Factor-Factory"))
+    if not (d / "scripts" / "export_quantcast.py").exists():
+        raise HTTPException(
+            400,
+            f"因子工厂目录无效（{d}）：请设置环境变量 QUANT_CAST_FF_DIR 指向"
+            "含 scripts/export_quantcast.py 的仓库",
+        )
+    return d
+
+
+def _export_pack(ff_dir: Path, program: str, target: str,
+                 out_root: Path, douyin_safe: bool, log_cb) -> Path:
+    """子进程调因子工厂导出 CLI → 内容包目录。
+
+    退出码契约（scripts/export_quantcast.py）：0=出包，3=空榜/无候选，4=未就绪。
+    """
+    args = ["uv", "run", "--directory", str(ff_dir), "python",
+            "scripts/export_quantcast.py", "--program", program,
+            "--target", target, "--out", str(out_root)]
+    if not douyin_safe:
+        args.append("--no-douyin-safe")
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=_FF_TIMEOUT_S,
+                          encoding="utf-8", errors="replace", cwd=str(ff_dir))
+    output = (proc.stdout or "") + (proc.stderr or "")
+    for line in output.splitlines():
+        line = line.strip()
+        if line:
+            log_cb(line)
+    if proc.returncode == 3:
+        raise ValueError("没有可导出内容（当日无新鲜信号 / 自动选题无候选）")
+    if proc.returncode == 4:
+        raise ValueError("数据未就绪：请先在因子工厂完成收盘同步/重算，稍后再试")
+    if proc.returncode != 0:
+        raise ValueError(f"导出失败（exit {proc.returncode}）：{output[-300:]}")
+    m = re.search(r"内容包已写出：(.+)", proc.stdout or "")
+    if not m:
+        raise ValueError("导出输出中未找到内容包路径（CLI 版本不匹配？）")
+    return Path(m.group(1).strip())
+
+
+def _run_from_pack(task_id: str, program: str, target: str, douyin_safe: bool) -> None:
+    """导出（子进程，分钟级）→ 接管给本流水线（s1-s8）。"""
+    try:
+        _update_task(task_id, status="exporting", error=None)
+        _runs_dir(task_id).mkdir(parents=True, exist_ok=True)
+        log_lines: list[str] = []
+
+        def log_cb(line: str) -> None:
+            log_lines.append(line)
+            _update_task(task_id, export_log="\n".join(log_lines[-30:]))
+
+        out_root = PROJECT_ROOT / "data" / "inputs" / "factorfactory"
+        pack = _export_pack(_ff_dir(), program, target, out_root, douyin_safe, log_cb)
+        article = pack / "article.md"
+        if not article.exists():
+            raise ValueError(f"内容包缺少 article.md：{pack}")
+        _update_task(task_id, input_path=str(article),
+                     input_kind="factorfactory", pack_dir=str(pack))
+        _run_pipeline(task_id, str(article), "quant_sci")
+    except Exception as exc:  # noqa: BLE001 - 后台失败要可见
+        _update_task(task_id, status="failed",
+                     error=f"[factorfactory] {exc}"[:500])
+
+
+@app.post("/videos/from-factorfactory", status_code=202)
+def submit_from_factorfactory(req: FFRequest) -> dict:
+    if req.program not in ("factor_focus", "strategy_focus"):
+        raise HTTPException(400, "program 仅支持 factor_focus / strategy_focus")
+    task_id = req.task_id or _new_task_id()
+    existing = _get_task(task_id)
+    if existing and existing["status"] in ("queued", "running", "exporting"):
+        raise HTTPException(409, f"任务 {task_id} 已存在且未结束")
+    _create_task(task_id, {"task_id": task_id, "profile": "quant_sci",
+                           "input_kind": "factorfactory",
+                           "ff_program": req.program, "ff_target": req.target,
+                           "douyin_safe": req.douyin_safe,
+                           "input_path": None, "status": "queued",
+                           "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    threading.Thread(target=_run_from_pack,
+                     args=(task_id, req.program, req.target, req.douyin_safe),
+                     daemon=True).start()
+    return {"task_id": task_id, "status": "exporting"}
+
+
 # ---------------- 全局 .env 持久化 ----------------
 _SAVE_ENV_ALLOW = {
     "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TTS_VOICE",
@@ -676,6 +805,7 @@ def get_run(task_id: str) -> dict:
 @app.get("/runs/{task_id}/file")
 def get_run_file(task_id: str, name: str = Query(..., description="任务目录内相对路径")) \
         -> FileResponse:
+    _check_task_id(task_id)
     for base in (_runs_dir(task_id), _output_dir(task_id)):
         if not base.exists():
             continue

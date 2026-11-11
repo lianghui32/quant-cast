@@ -29,6 +29,23 @@ def _client(handler):
     return httpx.Client(base_url="http://fake", transport=httpx.MockTransport(handler))
 
 
+def test_llm_factory_local_keyless():
+    """显式 openai_compatible + 无 key = 本地模型服务（Ollama/LM Studio）直连，不降级。"""
+    from quant_cast.providers.llm import create_llm
+    from quant_cast.providers.llm.openai_compatible import OpenAICompatibleLLM
+
+    # 显式 provider：无 key 也走真实接口（本地服务没有 key 概念）
+    llm = create_llm({"provider": "openai_compatible",
+                      "base_url": "http://localhost:11434/v1", "model": "qwen2.5:14b"})
+    assert isinstance(llm, OpenAICompatibleLLM)
+    assert llm.api_key == "local"  # Bearer 头占位，本地服务不校验
+    # auto：无 key 仍然降级 mock（保持既有语义）
+    assert not isinstance(create_llm({"provider": "auto"}), OpenAICompatibleLLM)
+    # auto：有 key（任意非空占位）走真实接口
+    assert isinstance(create_llm({"provider": "auto", "api_key": "ollama"}),
+                      OpenAICompatibleLLM)
+
+
 def test_factory_degradation():
     assert isinstance(create_image({"provider": "mock"}), MockImage)
     assert isinstance(create_image({"provider": "dashscope"}), MockImage)  # 无 key 降级

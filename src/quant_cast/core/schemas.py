@@ -13,6 +13,7 @@ class BlockType(str, Enum):
     PARAGRAPH = "paragraph"
     CODE = "code"
     MATH = "math"
+    FIGURE = "figure"        # 独立成行的 ![caption](path)：预渲染数据图表卡
 
 
 class Block(BaseModel):
@@ -20,6 +21,7 @@ class Block(BaseModel):
     text: str
     level: int = 0           # heading 级别
     language: str = ""       # code block 语言
+    path: str = ""           # figure 图片相对路径（相对 article 所在目录）
 
 
 class ArticleDoc(BaseModel):
@@ -31,6 +33,10 @@ class ArticleDoc(BaseModel):
     @property
     def plain_text(self) -> str:
         return "\n".join(b.text for b in self.blocks if b.type != BlockType.CODE)
+
+    @property
+    def figures(self) -> list[Block]:
+        return [b for b in self.blocks if b.type == BlockType.FIGURE]
 
     @property
     def formulas(self) -> list[str]:

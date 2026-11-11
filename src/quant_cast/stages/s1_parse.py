@@ -16,6 +16,7 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 _CODE_FENCE = re.compile(r"^```(\w*)\s*$")
 _MATH_BLOCK = re.compile(r"^\$\$\s*$")
 _INLINE_MATH = re.compile(r"\$([^$\n]+)\$")
+_FIGURE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$")  # ![caption](path) 独立成行
 
 
 def parse_markdown(text: str) -> ArticleDoc:
@@ -59,6 +60,14 @@ def parse_markdown(text: str) -> ArticleDoc:
             math_buf.append(line)
             continue
 
+        fig = _FIGURE.match(line)
+        if fig:
+            # 预渲染数据图表卡（caption, 相对 article 的路径）：量化内容包用
+            # 它把真实数据图带进视频，避免 LLM 在分镜时改写数字来源
+            flush_para()
+            blocks.append(Block(type=BlockType.FIGURE, text=fig.group(1).strip(),
+                                path=fig.group(2).strip()))
+            continue
         heading = _HEADING.match(line)
         if heading:
             flush_para()

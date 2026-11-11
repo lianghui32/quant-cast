@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 from ..core.media import ffprobe_duration, ffprobe_streams
 from ..core.pipeline import Context
 from ..core.signal_rules import validate_rules
-from ..core.schemas import SceneType, Storyboard
+from ..core.schemas import ArticleDoc, SceneType, Storyboard
 
 # 单字敏感词（如广告法极限词"最"）的子串匹配易误伤时间/顺序类常用词，这里维护豁免搭配
 _SINGLE_CHAR_SAFE_BIGRAMS = frozenset({"最近", "最后", "最初", "最终"})
@@ -52,6 +54,70 @@ def _find_sensitive_hits(text: str, words: list[str]) -> list[str]:
             hits.append(w)
             start = i + len(w)
     return hits
+
+
+# —— 数字保真对账（facts_consistency，移植自因子工厂 quantcast_export）——
+# 契约：口播/字幕里出现的每个数值 token 必须能命中 facts.json 的 display 或
+# allow 白名单（专有名词/日期豁免）。LLM 润色只许搬运数字，不许生成新数字。
+_NUM_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(-\d+\.\d+%?|-\d+%|\d+\.\d+%?|\d+%|\d+)(?![A-Za-z0-9_-])"
+)
+
+
+def _norm_num(s: str) -> str:
+    return s.strip().lstrip("+-").strip()
+
+
+def _scene_text(storyboard: Storyboard) -> str:
+    """会出现在画面/字幕上的全部文本：narration + 关键 visual 字段。"""
+    parts: list[str] = []
+    for s in storyboard.scenes:
+        parts.append(s.narration)
+        v = s.visual
+        parts.extend([v.text, v.heading, v.body, v.caption, v.output_text,
+                      v.quote, v.quote_sub, v.alert_title, v.alert_body])
+        parts.extend(v.points)
+        parts.extend(str(st.get("value", "")) for st in v.stats)
+    return "".join(parts)
+
+
+# A 股代码形态：sh/sz/bj 前缀 + 6 位数字（抖音安全模式禁出现在任何画面文本里）
+_STOCK_CODE_RE = re.compile(r"(?<![A-Za-z0-9])(?:sh|sz|bj)\d{6}(?![A-Za-z0-9])",
+                            re.IGNORECASE)
+
+
+def _stock_code_hits(storyboard: Storyboard) -> list[str]:
+    """成片文本里的具体股票代码（douyin_safe：个股+信号=荐股资讯）。"""
+    hits = []
+    for m in _STOCK_CODE_RE.finditer(_scene_text(storyboard)):
+        code = m.group(0)
+        if code.lower() not in {h.lower() for h in hits}:
+            hits.append(code.lower())
+    return hits
+
+
+def _facts_missing(storyboard: Storyboard, facts_doc: dict) -> list[str]:
+    known = {_norm_num(f.get("display", "")) for f in facts_doc.get("facts", [])}
+    known |= {_norm_num(a.get("token", "")) for a in facts_doc.get("allow", [])}
+    missing = []
+    for m in _NUM_TOKEN_RE.finditer(_scene_text(storyboard)):
+        tok = _norm_num(m.group(1))
+        if tok and tok not in known:
+            missing.append(m.group(1))
+    return missing
+
+
+def _load_facts(article_source: str) -> dict | None:
+    """facts.json 与 article 同目录（量化内容包约定）；不存在则返回 None。"""
+    if not article_source:
+        return None
+    p = Path(article_source).parent / "facts.json"
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def _drama_notice(cfg, storyboard: Storyboard) -> tuple[bool, str]:
@@ -128,6 +194,28 @@ def run(ctx: Context) -> None:
         ok = len(prices) <= 1
         check("price_consistency", ok,
               f"价格标注: {sorted(prices)}" if ok else f"价格不一致: {prices}")
+
+    # —— 抖音安全（douyin_safe）：具体股票代码不得出现在任何画面文本 ——
+    if cfg["qc"].get("douyin_safe"):
+        code_hits = _stock_code_hits(storyboard)
+        check("douyin_safe", not code_hits,
+              "无股票代码" if not code_hits else f"出现股票代码: {code_hits[:6]}")
+
+    # —— 数字保真（量化内容包）：facts.json 与 article 同目录时才校验 ——
+    if cfg["qc"].get("facts_consistency"):
+        article_src = ""
+        try:
+            article_src = ArticleDoc.model_validate_json(
+                ctx.artifact("article.json").read_text(encoding="utf-8")).source_path
+        except Exception as exc:  # noqa: BLE001 - 工件缺失/损坏则无 facts 可校验
+            ctx.logger.info("facts_consistency: article.json 不可读（%s），跳过", exc)
+        facts_doc = _load_facts(article_src)
+        if not facts_doc:
+            check("facts_consistency", True, "无 facts.json（非量化内容包），跳过")
+        else:
+            missing = _facts_missing(storyboard, facts_doc)
+            check("facts_consistency", not missing,
+                  "数字全部可溯源" if not missing else f"未登记数值: {missing[:8]}")
 
     # —— Context Signal：把同一份 must 规则逐条翻译为断言（默认 soft，可升级硬门禁）——
     signal = getattr(ctx, "signal", None)

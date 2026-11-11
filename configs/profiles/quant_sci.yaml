@@ -5,9 +5,12 @@ prompt_pack: quant_sci
 style: quant_dark
 voices:
   narrator: zh-CN-YunxiNeural
-scene_types: [hook_text, illustration, text_card, formula, code, summary, disclaimer]
+scene_types: [hook_text, illustration, text_card, formula, code, chart, summary, disclaimer]  # chart=预渲染数据图表卡（量化内容包）
 cover_illustration: true      # 钩子后插入 AI 配图封面（走 image provider）
-qc_rules: [sensitive_words, disclaimer, tech_probe]
+qc_rules: [sensitive_words, disclaimer, tech_probe, facts_consistency]
+qc:
+  facts_consistency: true   # 数字保真：口播/画面数值必须可溯源到 facts.json
+  douyin_safe: true         # 抖音合规：成片不得出现具体股票代码（荐股资讯风险）
 script:
   max_narration_chars: 280      # 约 60-75 秒口播
   hook_hint: "前 3 秒钩子：数字/反常识/痛点提问"

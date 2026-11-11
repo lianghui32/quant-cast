@@ -330,6 +330,27 @@
       <button class="btn" type="submit" id="submitBtn">开始生成</button>
     </form>
 
+    <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:12px">
+      <strong style="font-size:13px">因子工厂内容包</strong>
+      <div class="hint" style="margin:6px 0">
+        从股票助手因子库一键出片：粘贴因子 id / 战法 id（留空 = 自动选题），后台先导出全市场数据包
+        （首次计算可能需要几分钟，之后走缓存），再自动跑完整流水线。成片不出现个股代码（抖音安全模式）。
+      </div>
+      <label>节目</label>
+      <select id="ffProgram">
+        <option value="factor_focus">因子聚焦（因子 id / auto）</option>
+        <option value="strategy_focus">战法实测（战法 id / auto）</option>
+      </select>
+      <label>目标 id</label>
+      <input type="text" id="ffTarget" placeholder="如 macd_golden_cross；留空 = 自动选题">
+      <label class="cfg-bool" style="margin-top:6px">
+        <input type="checkbox" id="ffSafe" checked> 抖音安全模式（个股匿名化，推荐发布抖音时保持开启）
+      </label>
+      <button class="btn" type="button" id="ffBtn" style="width:100%;margin-top:12px;padding:10px">
+        从因子工厂生成视频
+      </button>
+    </div>
+
     <div id="capPanel" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">
       <div class="row" style="justify-content:space-between">
         <strong style="font-size:13px">能力门控</strong>
@@ -487,8 +508,22 @@ function fmtSize(b) {
   if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
   return (b / 1048576).toFixed(1) + " MB";
 }
+/* API 令牌：后端设置 QUANT_CAST_API_TOKEN 后必填（401 时提示一次，存 localStorage） */
+function apiToken() { return localStorage.getItem("qc_api_token") || ""; }
+
 async function api(path, opts = {}) {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const headers = { "Content-Type": "application/json", ...opts.headers };
+  const tok = apiToken();
+  if (tok) headers["X-API-Token"] = tok;
+  const res = await fetch(path, { headers, ...opts });
+  if (res.status === 401 && path !== "/" ) {
+    const t = prompt("该服务已开启 API 令牌校验，请输入 QUANT_CAST_API_TOKEN：");
+    if (t != null && t.trim()) {
+      localStorage.setItem("qc_api_token", t.trim());
+      return api(path, opts);  // 重试一次
+    }
+    throw new Error("需要 API 令牌（401）");
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch (e) {}
@@ -731,7 +766,7 @@ function renderList() {
 }
 function badge(status) {
   const map = { success: "✅ 完成", failed: "❌ 失败", running: "🔄 生成中",
-                queued: "⏳ 排队中", unknown: "· 未完成" };
+                exporting: "📦 导出数据包", queued: "⏳ 排队中", unknown: "· 未完成" };
   return `<span class="badge ${status}">${map[status] || status}</span>`;
 }
 
@@ -1057,6 +1092,26 @@ document.getElementById("cfgBody").addEventListener("input", (e) => {
   }
 });
 document.getElementById("submitForm").addEventListener("submit", handleSubmit);
+
+/* ---------------- 因子工厂内容包 ---------------- */
+document.getElementById("ffBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("ffBtn");
+  const program = document.getElementById("ffProgram").value;
+  const target = document.getElementById("ffTarget").value.trim() || "auto";
+  const douyin_safe = document.getElementById("ffSafe").checked;
+  btn.disabled = true; const old = btn.textContent; btn.textContent = "提交中…";
+  try {
+    const r = await api("/videos/from-factorfactory", { method: "POST",
+      body: JSON.stringify({ program, target, douyin_safe }) });
+    toast("已提交（" + r.task_id + "）：导出数据包可能需要几分钟，完成后自动进入流水线");
+    await loadRuns();
+    await selectTask(r.task_id);
+  } catch (err) {
+    toast("提交失败：" + err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+});
 document.getElementById("resumeBtn").addEventListener("click", resumeTask);
 document.getElementById("refreshBtn").addEventListener("click", async () => {
   await Promise.all([loadRuns(), selectedTaskId ? loadDetail() : Promise.resolve()]);

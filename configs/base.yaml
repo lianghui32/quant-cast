@@ -11,7 +11,7 @@ llm:
   base_url: ${LLM_BASE_URL:https://api.deepseek.com/v1}
   api_key: ${LLM_API_KEY:}
   model: ${LLM_MODEL:deepseek-chat}
-  timeout: 60
+  timeout: 180             # 本地模型推理慢（Ollama/LM Studio），60s 常不够
 
 tts:
   provider: edge_tts
@@ -51,7 +51,9 @@ subtitle:
   shadow: 1               # 阴影深度，增强对比度
 
 qc:
-  sensitive_words: ["稳赚", "保本", "百分百", "无风险", "翻倍"]   # 金融合规
+  sensitive_words: ["稳赚", "保本", "百分百", "无风险", "翻倍",
+                    "荐股", "带单", "跟单", "抄底", "逃顶", "上车",
+                    "牛股", "妖股", "目标价", "实盘指导", "内部票", "领票"]   # 金融合规（含抖音荐股话术）
   require_disclaimer: true
   disclaimer_text: "内容仅供学习交流，不构成投资建议"
 

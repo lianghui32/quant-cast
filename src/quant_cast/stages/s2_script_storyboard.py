@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 
 from ..core.pipeline import Context
@@ -29,19 +30,100 @@ def _preview_code(code: str, max_lines: int) -> str:
     return "\n".join(lines[:max_lines]) + "\n# ...（完整代码进群获取）"
 
 
+# ---------- 数据图表（figure 块 → chart 镜头） ----------
+
+def _resolved_figures(article: ArticleDoc) -> list[tuple[str, str]]:
+    """article 的图片块 → (绝对路径, caption)。仅保留文件实际存在的条目——
+    预渲染图表是量化内容包的事实素材，缺失时宁可不进分镜（跳过并留待日志），
+    也不让 compose 撞上不存在的文件。"""
+    out = []
+    base = Path(article.source_path).parent if article.source_path else None
+    for b in article.figures:
+        if not b.path:
+            continue
+        p = Path(b.path)
+        if base and not p.is_absolute():
+            p = base / p
+        if p.exists():
+            out.append((str(p), b.text or ""))
+    return out
+
+
+def _inject_figure_scenes(sb: Storyboard, article: ArticleDoc) -> Storyboard:
+    """把 article 的图片块补成分镜 CHART 镜头（LLM 路径可能丢图）。
+
+    - 已有同路径 CHART 镜头则不重复；
+    - 插入位置：DISCLAIMER 之前（免责必须压轴）；
+    - 顺带剔除 LLM 编造的、指向不存在文件的 CHART 镜头（事实素材宁缺毋滥）。
+    """
+    figs = _resolved_figures(article)
+    valid_paths = {p for p, _ in figs}
+    sb.scenes = [s for s in sb.scenes
+                 if s.type != SceneType.CHART or Path(s.visual.image_path).exists()]
+    existing = {s.visual.image_path for s in sb.scenes if s.type == SceneType.CHART}
+    add_new = [(p, cap) for p, cap in figs if p not in existing]
+    if not add_new:
+        return sb
+    insert_at = len(sb.scenes)
+    for i, s in enumerate(sb.scenes):
+        if s.type == SceneType.DISCLAIMER:
+            insert_at = i
+            break
+    new_scenes = [Scene(id=0, type=SceneType.CHART,
+                        visual=SceneVisual(caption=cap, image_path=p))
+                  for p, cap in add_new]
+    sb.scenes = sb.scenes[:insert_at] + new_scenes + sb.scenes[insert_at:]
+    for i, s in enumerate(sb.scenes):
+        s.id = i + 1
+    return sb
+
+
 # ---------- 本地确定性降级构建器（无 key / CI / LLM 输出异常时使用） ----------
 
-def local_script(article: ArticleDoc, max_chars: int, disclaimer: str) -> str:
-    sentences: list[str] = [f"{article.title}，到底是什么？一分钟讲清楚。"]
+def _sections(article: ArticleDoc) -> list[tuple[str, list[Block]]]:
+    """按 HEADING 把正文切成有序章节（首个 heading 前的内容归「核心逻辑」）。"""
+    sections: list[tuple[str, list[Block]]] = []
+    cur_head, cur = "核心逻辑", []
     for b in article.blocks:
-        if b.type == BlockType.PARAGRAPH:
-            sentences.append(_truncate(b.text, 80))
-        if sum(len(s) for s in sentences) > max_chars * 0.7:
-            break
-    if article.formulas:
-        sentences.append("屏幕上这个公式就是它的核心定义，记住这个形式就够了。")
-    if article.codes:
-        sentences.append("用 Python 实现只要几行，关键代码我现在放出来。")
+        if b.type == BlockType.HEADING:
+            if cur:
+                sections.append((cur_head, cur))
+            cur_head, cur = b.text, []
+        else:
+            cur.append(b)
+    if cur:
+        sections.append((cur_head, cur))
+    return sections
+
+
+def _section_para(blocks: list[Block], max_len: int = 90) -> str:
+    """章节的段落旁白（拼接截断）；无段落返回空。"""
+    paras = [b.text for b in blocks if b.type == BlockType.PARAGRAPH]
+    text = " ".join(paras).strip()
+    return _truncate(text, max_len) if text else ""
+
+
+def _section_bridge(head: str, blocks: list[Block]) -> str:
+    """纯图表/公式/代码章节的桥接旁白（避免静默死段）。"""
+    kinds = {b.type for b in blocks}
+    if BlockType.FIGURE in kinds:
+        return f"上图就是{head}的数据图表，留意曲线的形态。"
+    if BlockType.MATH in kinds:
+        return f"屏幕上这个公式，就是{head}的核心。"
+    if BlockType.CODE in kinds:
+        return f"{head}，用代码实现只要几行。"
+    return f"接下来看{head}。"
+
+
+def local_script(article: ArticleDoc, max_chars: int, disclaimer: str) -> str:
+    """章节化口播稿：每章一段（与 local_storyboard 的镜头旁白同源同序）。"""
+    sentences: list[str] = [f"{article.title}，到底是什么？一分钟讲清楚。"]
+    for head, blocks in _sections(article):
+        para = _section_para(blocks, 80)
+        if para:
+            sentences.append(para)
+        elif blocks:
+            sentences.append(_section_bridge(head, blocks))
     sentences.append("总结一下：理解原理、动手复现、再看回测，三步走。")
     sentences.append(disclaimer + "。")
     script = "".join(sentences)
@@ -50,46 +132,69 @@ def local_script(article: ArticleDoc, max_chars: int, disclaimer: str) -> str:
 
 def local_storyboard(article: ArticleDoc, script: str, disclaimer: str,
                      cover_illustration: bool = False) -> Storyboard:
+    """章节化分镜：镜头与旁白按章节同源生成——每个章节产出文字卡（章节段落
+    旁白）与公式/代码/图表镜头（各自桥接旁白），音画由构造保证对齐，不再
+    依赖句子顺序硬分配。script 参数保留签名兼容（旁白不再从中二次分配）。"""
     scenes: list[Scene] = []
+    base = Path(article.source_path).parent if article.source_path else None
+    fig_map: dict[str, tuple[str, str]] = {}
+    for b in article.figures:
+        if not b.path:
+            continue
+        p = Path(b.path)
+        if base and not p.is_absolute():
+            p = base / p
+        if p.exists():
+            fig_map[b.path] = (str(p), b.text or "")
 
-    def add(type_: SceneType, visual: SceneVisual) -> Scene:
-        sc = Scene(id=len(scenes) + 1, type=type_, narration="", visual=visual)
-        scenes.append(sc)
-        return sc
+    def add(type_: SceneType, visual: SceneVisual, narration: str = "") -> None:
+        scenes.append(Scene(id=len(scenes) + 1, type=type_, narration=narration,
+                            visual=visual))
 
-    add(SceneType.HOOK_TEXT, SceneVisual(text=_truncate(article.title, 24)))
+    add(SceneType.HOOK_TEXT, SceneVisual(text=_truncate(article.title, 24)),
+        narration=f"{article.title}，到底是什么？一分钟讲清楚。")
     if cover_illustration:
         add(SceneType.ILLUSTRATION,
-            SceneVisual(prompt=f"{article.title}，扁平插画风格科普封面，深蓝科技感，简洁构图"))
+            SceneVisual(prompt=f"{article.title}，扁平插画风格科普封面，深蓝科技感，简洁构图"),
+            narration="先看一眼它长什么样。")
 
-    current_heading = "核心逻辑"
-    for b in article.blocks:
-        if b.type == BlockType.HEADING:
-            current_heading = b.text
-        elif b.type == BlockType.PARAGRAPH and len(scenes) < 4:
-            add(SceneType.TEXT_CARD,
-                SceneVisual(heading=_truncate(current_heading, 10), body=_truncate(b.text, 90)))
-        elif b.type == BlockType.MATH and not any(s.type == SceneType.FORMULA for s in scenes):
-            add(SceneType.FORMULA, SceneVisual(latex=b.text))
-        elif b.type == BlockType.CODE and not any(s.type == SceneType.CODE for s in scenes):
-            lines = b.text.splitlines()
-            add(SceneType.CODE, SceneVisual(code=b.text, language=b.language or "python",
-                                            highlight_lines=list(range(1, len(lines) + 1))[:1]))
+    seen_formula = seen_code = False
+    for head, blocks in _sections(article):
+        if any(k in head for k in ("风险提示", "免责")):
+            # 免责章节由结尾的专属 DISCLAIMER 镜头承担，文字卡不再复读
+            continue
+        para = _section_para(blocks, 90)
+        group: list[tuple[SceneType, SceneVisual, str]] = []
+        if para:
+            group.append((SceneType.TEXT_CARD,
+                          SceneVisual(heading=_truncate(head, 10), body=para), para))
+        for b in blocks:
+            if b.type == BlockType.MATH and not seen_formula:
+                seen_formula = True
+                group.append((SceneType.FORMULA, SceneVisual(latex=b.text),
+                              _section_bridge(head, blocks)))
+            elif b.type == BlockType.CODE and not seen_code:
+                seen_code = True
+                lines = b.text.splitlines()
+                group.append((SceneType.CODE,
+                              SceneVisual(code=b.text, language=b.language or "python",
+                                          highlight_lines=list(range(1, len(lines) + 1))[:1]),
+                              _section_bridge(head, blocks)))
+            elif b.type == BlockType.FIGURE:
+                hit = fig_map.get(b.path)
+                if hit:
+                    group.append((SceneType.CHART,
+                                  SceneVisual(caption=hit[1], image_path=hit[0]),
+                                  _section_bridge(head, blocks)))
+        # 章节多镜头：文字卡拿完整章节旁白，其余镜头静默展示（s5 用时长占位）
+        if len(group) > 1:
+            group = [(t, v, n if t == SceneType.TEXT_CARD else "") for t, v, n in group]
+        for t, v, n in group:
+            add(t, v, narration=n)
 
-    add(SceneType.SUMMARY, SceneVisual(points=["理解原理", "动手复现", "再看回测"]))
-    add(SceneType.DISCLAIMER, SceneVisual(text=disclaimer))
-
-    # 把脚本按句子顺序分配到各镜头：hook 拿首句，disclaimer 拿末句，其余顺序填充
-    sentences = _split_sentences(script)
-    if sentences:
-        scenes[0].narration = sentences[0]
-        scenes[-1].narration = sentences[-1] if len(sentences) > 1 else ""
-        middle = sentences[1:-1] if len(sentences) > 2 else []
-        targets = scenes[1:-1]
-        if targets and middle:
-            per = max(1, (len(middle) + len(targets) - 1) // len(targets))
-            for i, sc in enumerate(targets):
-                sc.narration = "".join(middle[i * per:(i + 1) * per])
+    add(SceneType.SUMMARY, SceneVisual(points=["理解原理", "动手复现", "再看回测"]),
+        narration="总结一下：理解原理、动手复现、再看回测，三步走。")
+    add(SceneType.DISCLAIMER, SceneVisual(text=disclaimer), narration=disclaimer + "。")
     return Storyboard(title=_truncate(article.title, 20),
                       hashtags=["量化交易", "Python", "科普"], scenes=scenes)
 
@@ -512,5 +617,8 @@ def run(ctx: Context) -> None:
             storyboard = local_storyboard(article, script, disclaimer,
                                           cover_illustration=bool(cfg.profile.get("cover_illustration")))
 
+    # 数据图表镜头：article 的 figure 块强制入镜（LLM 可能丢图），并剔除指向
+    # 不存在文件的 CHART 镜头——事实素材宁缺毋滥
+    storyboard = _inject_figure_scenes(storyboard, article)
     (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
     ctx.save_json_artifact("storyboard.json", storyboard)
