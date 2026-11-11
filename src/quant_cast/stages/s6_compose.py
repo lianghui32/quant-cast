@@ -1086,8 +1086,10 @@ def _retime_srt_for_cuts(srt_text: str, cuts: list[float], removed: float) -> st
     """把字幕时间轴从「未收缩的累加轴」重映射到「交叉淡化后的成片轴」。
 
     成片在第 k 个接点前收缩了 k*removed 秒（removed = 每个接点的交叉淡化时长），
-    因此新时刻 = 旧时刻 - 已发生的收缩量。时间轴与 xfade 画面/音轨完全一致，
-    避免每过一个接点字幕就提前 removed 秒。
+    因此新时刻 = 旧时刻 - 已发生的收缩量。cuts 必须是**未收缩轴**上的接点位置
+    （第 k 个 = Σd[0..k-1]）：字幕旧时刻只有越过未收缩轴接点才算跨过该接缝，
+    若误用收缩轴接点（总是偏早 k*removed 秒）会在每个接点前 k*removed 窗口内
+    把字幕提前 removed 秒。
     """
     import re
 
@@ -1106,16 +1108,6 @@ def _retime_srt_for_cuts(srt_text: str, cuts: list[float], removed: float) -> st
     pattern = re.compile(
         r"^(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})$", re.MULTILINE)
     return pattern.sub(lambda m: f"{shift(m.group(1))} --> {shift(m.group(2))}", srt_text)
-
-
-def _srt_cut_points(durations: list[float], cross: float) -> list[float]:
-    """xfade 各接点在成片时间轴上的位置（第 k 个接点偏移 = sum(d[0..k-1]) - k*cross）。"""
-    cuts: list[float] = []
-    off = 0.0
-    for i in range(1, len(durations)):
-        off += durations[i - 1] - cross
-        cuts.append(off)
-    return cuts
 
 
 def _finalize_compose(ctx: Context, video_in: Path, voice_in: Path,
@@ -1249,8 +1241,9 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     ffmpeg(["-i", silent.name, "-map", "0:a:0", "-c", "copy", voice.name], cwd=workdir)
 
     final = ctx.task_dir / "final.mp4"
-    # xfade 收缩了 (n-1)*cross 秒，字幕必须用同一时间轴重映射，否则每过接点就漂移 cross 秒
-    cuts = _srt_cut_points(durations, cross) if xfade_ok else None
+    # xfade 收缩了 (n-1)*cross 秒，字幕必须用同一时间轴重映射，否则每过接点就漂移 cross 秒。
+    # 重映射的比较基准是「未收缩轴」接点（Σd[0..k-1]），收缩轴接点会偏早导致字幕提前
+    cuts = [sum(durations[:i]) for i in range(1, len(durations))] if xfade_ok else None
     _finalize_compose(ctx, silent, voice, workdir, final,
                       cuts=cuts, removed=cross if xfade_ok else 0.0,
                       sfx_marks=_sfx_marks(storyboard, durations,

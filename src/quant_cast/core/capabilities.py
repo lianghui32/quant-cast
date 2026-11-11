@@ -198,6 +198,18 @@ def inspect_capabilities(config: AppConfig) -> list[CapabilityStatus]:
             "Pillow 卡片 + FFmpeg 合成，无需额外依赖",
         ))
 
+    # —— 剪映草稿导出 —— #
+    # 仅在 publish.draft 显式开启时进入检查范围（可选附加产物，默认关闭不影响 strict）。
+    if (raw.get("publish", {}) or {}).get("draft"):
+        has_pydraft = importlib.util.find_spec("pyJianYingDraft") is not None
+        out.append(CapabilityStatus(
+            "draft", "剪映草稿导出", "pyJianYingDraft",
+            "real" if has_pydraft else "unavailable", not has_pydraft,
+            ("pyJianYingDraft 已安装，s8 将随发布导出剪映草稿包" if has_pydraft
+             else "publish.draft 已开启但未安装 pyJianYingDraft，s8 将跳过草稿导出"),
+            "" if has_pydraft else "uv sync --extra draft 安装 pyJianYingDraft",
+        ))
+
     return out
 
 

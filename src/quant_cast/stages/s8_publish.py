@@ -37,6 +37,29 @@ def run(ctx: Context) -> None:
         "publish_level": "L1 人工上传",
         "files": {"video": "final.mp4", "cover": "cover.png"},
     }
+
+    # 剪映草稿导出（可选能力，publish.draft 显式开启；附加产物，失败不阻断发布）
+    publish_cfg = ctx.config.get("publish", {})
+    if publish_cfg.get("draft"):
+        try:
+            from ..exporters.jianying_draft import build_draft
+            info = build_draft(
+                storyboard, ctx.task_dir, out_dir,
+                video_cfg=dict(ctx.config["video"]),
+                bgm_cfg=dict(ctx.config.get("bgm", {}) or {}),
+                draft_folder=str(publish_cfg.get("draft_folder") or ""),
+                task_id=ctx.state.task_id)
+            metadata["files"]["draft"] = "draft/draft_content.json"
+            ctx.logger.info("剪映草稿导出: %s（%s，%d 段，%s）",
+                            info["dir"], info["mode"], info["segments"],
+                            "字幕已还原未收缩轴" if info["subtitle_unshrunk"] else "字幕原轴")
+        except ImportError:
+            ctx.logger.warning(
+                "publish.draft 已开启但未安装 pyJianYingDraft（uv sync --extra draft），"
+                "跳过剪映草稿导出")
+        except Exception as exc:  # noqa: BLE001 - 草稿是附加产物，绝不影响成片交付
+            ctx.logger.warning("剪映草稿导出失败（不影响成片）：%s", exc)
+
     (out_dir / "publish.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
     ctx.logger.info("发布产物就绪: %s", out_dir)

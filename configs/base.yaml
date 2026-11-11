@@ -34,6 +34,11 @@ bgm:
   path: ${BGM_PATH:assets/bgm/ambient_pad.m4a}  # 内置免版权氛围垫乐（程序合成，无第三方版权）；留空则不启用
   volume: 0.2            # BGM 混合音量（相对人声），垫乐宜轻不宜抢
 
+publish:
+  draft: false           # s8 随发布导出剪映草稿包（需 uv sync --extra draft；「AI 成片 + 剪映精修」混合流程）
+  draft_folder: ""       # 剪映草稿根目录（如 C:/Users/xx/AppData/Local/JianyingPro/User Data/Projects/com.lveditor.draft）；
+                         # 配置后草稿直接出现在剪映首页，留空则输出独立草稿包到 data/output/<task>/draft/
+
 sfx:
   enabled: true          # 接缝音效：转场 whoosh / 价格与 CTA pop / 总结 ding（程序合成免版权，scripts/make_sfx.py）
   volume: 0.25           # 音效混合音量（相对人声），点缀宜轻不压人声
