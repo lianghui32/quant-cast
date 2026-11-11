@@ -10,6 +10,12 @@
 - **音画同步**：逐场景 TTS → 真实时长回填分镜 → 画面严格按音频时间轴切换
 - **内容 Profile 化**：量化科普 / 电商带货同一套流水线骨架，新增内容类型只需加 YAML + prompt 包
 - **AI 素材编排**：AI 配图（ComfyUI / 通义万相）、数字人口播（HeyGen）、BGM 背景音乐 + 人声闪避
+- **镜头转场池**：42 种 FFmpeg xfade 转场按 Profile 轮换（冲击镜头走专属转场），Remotion 入场动效同步对齐
+- **接缝音效**：whoosh / pop / ding 程序合成免版权音效按镜头类型混入转场接缝（默认 0.25 音量，不压人声）
+- **字幕样式预设**：douyin（抖音白字黑描边）/ zongyi（综艺大字加粗）/ keji（科技蓝描边）/ jianjie（极简）四套 ASS 预设按 Profile 选择，主色按背景明暗自适应
+- **多角色对话配音**：creator_story 的 HR/我/妈妈各一声线，纯对话镜头逐句分音、金句卡专属强调音色
+- **剪映草稿导出**：s8 随发布产出剪映草稿包（主视频/配音/BGM/字幕四轨），「AI 成片 + 剪映精修」混合流程
+- **分镜编辑器**：前端可视化微调口播/文案/时长/音色/转场（字段级 PATCH + 事务留痕可回滚）+ 单卡秒级预览 + 按提示重渲染，AI 生成→人工微调→重出成片闭环
 - **LLM 优雅降级**：无 API key 自动切本地确定性构建器，整条流水线行为不变、始终可跑
 - **断点续跑 + 质检门禁**：中间产物全 JSON 化、可复跑可审计；敏感词 / 价格一致性 / 技术规格自动质检
 - **多渠道入口**：CLI / REST API / 前端可视化控制台 / Streamlit WebUI / LangGraph 人工审核 / n8n 触发分发
@@ -21,7 +27,8 @@ uv sync --all-extras        # 创建 .venv 并安装全部依赖（含 api/webui
 # 可选：复制 .env.example 为 .env 填入 LLM_API_KEY（DeepSeek 等 OpenAI 兼容接口）
 # 不填也能跑：自动降级为本地确定性脚本/分镜构建器
 uv run quant-cast run data/inputs/sample_momentum_factor.md --profile quant_sci
-# 产物：data/output/<task_id>/final.mp4 + cover.png + publish.json
+  # 产物：data/output/<task_id>/final.mp4 + cover.png + publish.json
+  #       （configs/base.yaml 开 publish.draft: true 还会产出剪映草稿包 draft/，供剪映精修）
 ```
 
 前置要求：[uv](https://docs.astral.sh/uv/)（自动按 `.python-version` 管理 Python 3.12）、FFmpeg（含 libass）、中文字体（Windows 自带微软雅黑；其他系统改 `configs/styles/` 字体路径）。
@@ -121,6 +128,35 @@ python -m quant_cast.cli run-batch data/inputs/*.json --profile ecom_selling
 
 > 两个渲染器均支持 s3 素材：`ffmpeg_card` 完整支持配图 / 数字人视频；`remotion` 自动搬运素材到 `remotion/public/assets` 后展示。
 
+### 镜头转场池
+
+镜头间接缝转场由 `Scene.transition` 驱动（s2 收口分配，storyboard.json 唯一事实源）：
+
+- **Profile 转场池**：`configs/profiles/*.yaml` 的 `transitions.pool` 按镜头轮换（如 quant_sci `[zoomin, wipeleft, slideup]`）；
+- **冲击型镜头走专属转场**：hook_text/price_tag/quote_card/stat_card/system_alert/cta_end 分别对应 zoomin/slideup/circleopen/zoomin/wipedown/circleopen（含首镜 hook——Remotion 下强开场）；
+- **非叠化转场自动抑制相邻段 fade**：wipe/slide/zoom 类自带硬边界，叠化族（fade/dissolve/fadeblack/fadewhite）才叠加段内淡入淡出；
+- **人工微调**：直接改 storyboard.json 里某镜的 `transition`（白名单见 `core/schemas.py ALLOWED_TRANSITIONS`，42 种），显式值不会被轮换覆盖；
+- 转场时长 `video.xfade_duration`（默认 0.4s，建议 ≤0.6s，超限触发 QC should 级警告）；
+- Profile 未配置池时全部 fade，行为与旧版本完全一致。
+
+### 剪映草稿导出（AI 成片 + 剪映精修）
+
+`configs/base.yaml` 开 `publish.draft: true`（并 `uv sync --extra draft` 安装 pyJianYingDraft）后，s8 随发布产出剪映草稿：
+
+- **轨道映射**：主视频轨（逐场景成片级素材，整段静音）+ 配音轨（逐场景 TTS 音频，butt-joint 排布）+ BGM 轨（垫乐循环铺满）+ 字幕轨（final.srt 自动导入）；
+- **时间轴口径**：草稿是未收缩轴（逐镜首尾相接），字幕时间戳已按 xfade 收缩量反向还原，与逐场景素材精确对齐；每镜跨度以素材实测时长为准（视频/音频取交集）；
+- **两种落点**：`publish.draft_folder` 配置剪映草稿根目录 → 草稿直接出现在剪映首页；留空 → 完整草稿包输出到 `data/output/<task>/draft/`，手动复制进剪映草稿根目录即可；
+- 转场/关键帧/调色不在草稿里——那些正是留给剪映精修的部分；能力状态见 `quant_cast capabilities`（publish.draft 开启时才进入检查范围）。
+
+### 分镜编辑器（AI 生成 → 人工微调 → 重出成片）
+
+前端「分镜」tab 内置可视化编辑：每镜提供 预览 / 编辑 / 删除，保存后自动提示重渲起点：
+
+- `PATCH /runs/{task_id}/storyboard`：字段级编辑（白名单：口播 / 时长 / 音色 / 转场 / visual 子字段），schema 兜底校验不通过不落盘；作为伪阶段 `edit_storyboard` 记入 EditCommand 事务日志（带快照，可用既有 rollback 回滚）；
+- `POST /runs/{task_id}/preview-card`：单镜头卡片秒级渲染（不触发 LLM/TTS/合成），支持 `set_overrides` 样式点路径覆盖（同 render-one --set）；
+- 重渲染复用既有 `POST /tasks/{id}/resume`：改口播/音色/时长 → 提示从 `s5_tts` 重配音；纯视觉/转场 → 从 `s6_compose` 直接重渲；
+- 删除镜头自动重编号（保留至少一镜）；删除与编辑均可经事务日志回滚。
+
 ```bash
 # Remotion：先在 remotion/ 下 npm install（首次渲染会自动下载无头 Chrome）
 python -m quant_cast.cli run data/inputs/sample_momentum_factor.md --renderer remotion
@@ -146,6 +182,8 @@ BGM_PATH=/path/to/bgm.mp3   # 背景音乐（可选；人声出现时自动闪�
 - 接口：`create_image(cfg)` / `create_avatar(cfg)`，均见 `providers/`
 - ComfyUI 工作流模板：`configs/comfyui/illustration_workflow.json`（占位符注入 prompt/尺寸/seed）
 - BGM：`bgm.path` 指向无版权音乐文件，`bgm.volume` 控制混合音量（默认 0.35）；留空则跳过
+- 接缝音效：`sfx.enabled` / `sfx.volume`（默认 0.25）——whoosh（转场接缝）、pop（price_tag/cta_end）、ding（summary）按「进入镜头」类型混入接缝点，免责镜头不加；资产为程序合成免版权素材（`scripts/make_sfx.py` 可复现），缺失时 fail-soft 跳过
+- 多角色配音：`voice_speakers`（聊天框 speaker 显示名 → 音色键，**narration 为空的纯对话镜头**逐句换音色合成，字幕首行带说话人前缀）+ `voice_by_scene_type`（场景级音色，如金句卡用另一声线强调）+ LLM 分镜 `voice_id` 直传；未映射 speaker 回退 narrator
 
 ### 已接入流水线（s3 素材生成阶段）
 
