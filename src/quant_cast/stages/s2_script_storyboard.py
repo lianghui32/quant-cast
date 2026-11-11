@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 
 from ..core.pipeline import Context
-from ..core.schemas import (ArticleDoc, BlockType, CodeResult, ProductInfo, Scene,
-                            SceneType, SceneVisual, Storyboard)
+from ..core.schemas import (ALLOWED_TRANSITIONS, ArticleDoc, BlockType, CodeResult,
+                            ProductInfo, Scene, SceneType, SceneVisual, Storyboard)
 from ..core.capabilities import reject_fallback
 from ..providers.llm import create_llm
 
@@ -76,6 +76,49 @@ def _inject_figure_scenes(sb: Storyboard, article: ArticleDoc) -> Storyboard:
     for i, s in enumerate(sb.scenes):
         s.id = i + 1
     return sb
+
+
+# 冲击型镜头的转场偏好：这些镜头需要「砸」出来的观感，不走轮换池。
+# 仅在 Profile 启用转场池时生效（池未配置 = 全 fade，不改变既有观感）。
+IMPACT_TRANSITIONS: dict[SceneType, str] = {
+    SceneType.HOOK_TEXT: "zoomin",
+    SceneType.PRICE_TAG: "slideup",
+    SceneType.QUOTE_CARD: "circleopen",
+    SceneType.STAT_CARD: "zoomin",
+    SceneType.SYSTEM_ALERT: "wipedown",
+    SceneType.CTA_END: "circleopen",
+}
+
+
+def resolve_transitions(storyboard: Storyboard, pool: list[str]) -> Storyboard:
+    """按 Profile 转场池给分镜分配转场（全流水线唯一分配点，s2 收口）。
+
+    - "auto" 的镜头：冲击型镜头用专属转场（含首镜——hook 第一印象要砸出来，
+      ffmpeg_card 渲染器下首镜转场本就不可见，Remotion 下则是强开场）；非冲击镜头
+      首镜固定 fade（软起），其余按池轮换；
+    - 显式指定过转场的镜头不覆盖（给后续人工编辑留口子）；
+    - 池为空（Profile 未启用）时 auto 全部回退 fade；
+    - 池中不在白名单的元素剔除（配置笔误不阻断流水线）。
+    """
+    valid_pool = [t for t in pool if t in ALLOWED_TRANSITIONS]
+    if not valid_pool:                       # 池未启用（或全非法）：auto 回退 fade
+        for sc in storyboard.scenes:
+            if sc.transition == "auto":
+                sc.transition = "fade"
+        return storyboard
+    turn = 0
+    for i, sc in enumerate(storyboard.scenes):
+        if sc.transition != "auto":
+            continue
+        impact = IMPACT_TRANSITIONS.get(sc.type)
+        if impact:
+            sc.transition = impact           # 冲击型优先于首镜规则（hook 要砸出来）
+        elif i == 0:
+            sc.transition = "fade"
+        else:
+            sc.transition = valid_pool[turn % len(valid_pool)]
+            turn += 1
+    return storyboard
 
 
 # ---------- 本地确定性降级构建器（无 key / CI / LLM 输出异常时使用） ----------
@@ -534,6 +577,9 @@ def run(ctx: Context) -> None:
     max_chars = cfg.profile.get("script", {}).get("max_narration_chars", 280)
     disclaimer = cfg["qc"].get("disclaimer_text", "")
     parser = cfg.profile.get("parser", "markdown_article")
+    # 转场池：Profile 级优先，回退全局 video.transition_pool；空池 = 全 fade（兼容旧行为）
+    pool = list(cfg.profile.get("transitions", {}).get("pool")
+                or cfg["video"].get("transition_pool") or [])
 
     # —— 代码演示分支 ——
     if parser == "code_file":
@@ -558,6 +604,7 @@ def run(ctx: Context) -> None:
             ctx.logger.warning("LLM 代码分镜不可用（%s），使用本地降级构建", exc)
             storyboard = local_code_storyboard(result, script, cta_text=cta_text,
                                                code_preview_lines=preview_lines)
+        storyboard = resolve_transitions(storyboard, pool)
         (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
         ctx.save_json_artifact("storyboard.json", storyboard)
         return
@@ -584,6 +631,7 @@ def run(ctx: Context) -> None:
             storyboard = local_ecom_storyboard(
                 product, script, disclaimer,
                 avatar_talking=bool(cfg.profile.get("avatar_talking")))
+        storyboard = resolve_transitions(storyboard, pool)
         (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
         ctx.save_json_artifact("storyboard.json", storyboard)
         return
@@ -620,5 +668,6 @@ def run(ctx: Context) -> None:
     # 数据图表镜头：article 的 figure 块强制入镜（LLM 可能丢图），并剔除指向
     # 不存在文件的 CHART 镜头——事实素材宁缺毋滥
     storyboard = _inject_figure_scenes(storyboard, article)
+    storyboard = resolve_transitions(storyboard, pool)
     (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")
     ctx.save_json_artifact("storyboard.json", storyboard)

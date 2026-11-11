@@ -7,6 +7,8 @@ voices:
   narrator: zh-CN-YunxiNeural
 scene_types: [hook_text, illustration, text_card, formula, code, chart, summary, disclaimer]  # chart=预渲染数据图表卡（量化内容包）
 cover_illustration: true      # 钩子后插入 AI 配图封面（走 image provider）
+transitions:                  # 镜头接缝转场池（进入镜头时轮换；冲击型镜头走专属转场）
+  pool: [zoomin, wipeleft, slideup]
 qc_rules: [sensitive_words, disclaimer, tech_probe, facts_consistency]
 qc:
   facts_consistency: true   # 数字保真：口播/画面数值必须可溯源到 facts.json

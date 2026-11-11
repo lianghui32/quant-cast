@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 from ..core.config import PROJECT_ROOT
 from ..core.media import ffmpeg, ffprobe_duration
 from ..core.pipeline import Context
-from ..core.schemas import Scene, SceneType, Storyboard
+from ..core.schemas import ALLOWED_TRANSITIONS, Scene, SceneType, Storyboard
 
 _plt_rcparams_done = False
 
@@ -785,11 +785,13 @@ def _kenburns_filter(scene_id: int, frames: int, width: int, height: int,
             f":s={width}x{height}:fps={fps}")
 
 
-def _xfade_graph(durations: list[float], cross: float) -> tuple[str, float]:
-    """xfade/acrossfade 链式 filter_complex：画面交叉淡化，音轨同步交叉淡化。
+def _xfade_graph(durations: list[float], cross: float,
+                 transitions: list[str] | None = None) -> tuple[str, float]:
+    """xfade/acrossfade 链式 filter_complex：画面按接缝转场切换，音轨同步交叉淡化。
 
     第 k 个接点偏移 = sum(d[0..k-1]) - k*cross；总时长 = sum(d) - (n-1)*cross，
-    音画在同一接点收缩，保证声画对齐。
+    音画在同一接点收缩，保证声画对齐。transitions[k-1] 为第 k 个接点（进入第 k 镜）
+    的转场名，缺省 / 空值 / 非白名单值一律回退 fade。
     """
     n = len(durations)
     parts: list[str] = []
@@ -801,13 +803,39 @@ def _xfade_graph(durations: list[float], cross: float) -> tuple[str, float]:
         in_a = "[0:a]" if i == 1 else f"[a{i - 1}]"
         out_v = "[vout]" if i == n - 1 else f"[v{i}]"
         out_a = "[aout]" if i == n - 1 else f"[a{i}]"
-        parts.append(f"{in_v}[{i}:v]xfade=transition=fade:duration={cross:.2f}"
+        raw = transitions[i - 1] if transitions and i - 1 < len(transitions) else ""
+        name = raw if raw in ALLOWED_TRANSITIONS else "fade"
+        parts.append(f"{in_v}[{i}:v]xfade=transition={name}:duration={cross:.2f}"
                      f":offset={off:.3f}{out_v}")
         parts.append(f"{in_a}[{i}:a]acrossfade=d={cross:.2f}{out_a}")
     return ";".join(parts), sum(durations) - (n - 1) * cross
 
 
-def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path) -> Path:
+# 交叉淡化族：接缝转场属于该族时保留段内淡入淡出；其余转场（wipe/slide/zoom 等）
+# 本身自带「硬边界切换」观感，相邻段的 fade 会把边界糊成半透明，必须抑制。
+FADE_FAMILY = frozenset({"fade", "dissolve", "fadeblack", "fadewhite"})
+
+
+def _joint_transitions(scenes: list[Scene]) -> list[str]:
+    """各接缝的转场名（长度 = n-1）：第 k 个接缝取「进入第 k+1 镜」的转场。
+
+    "auto"（旧 storyboard 兼容）与非白名单值视为 fade。"""
+    return [(s.transition if s.transition in ALLOWED_TRANSITIONS else "fade")
+            for s in scenes[1:]]
+
+
+def _fade_flags(scenes: list[Scene]) -> tuple[list[bool], list[bool]]:
+    """每镜的段内淡入/淡出开关：首镜淡入、末镜淡出恒开（开场/收尾软起），
+    其余取决于两侧接缝的转场族——非叠化族接缝两侧不叠加 fade。"""
+    joints = _joint_transitions(scenes)
+    n = len(scenes)
+    fade_in = [True] + [joints[i] in FADE_FAMILY for i in range(n - 1)]
+    fade_out = [joints[i] in FADE_FAMILY for i in range(n - 1)] + [True]
+    return fade_in, fade_out
+
+
+def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path,
+                 fade_in: bool = True, fade_out: bool = True) -> Path:
     duration = scene.audio_duration or scene.duration_hint
     fade = float(ctx.config["video"].get("fade_duration", 0.2))
     fade_out_start = max(0.0, duration - fade)
@@ -823,19 +851,27 @@ def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path) -> Path:
         args += ["-i", Path(scene.audio_path).name]
     else:
         args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-    # 统一音频规格（避免 concat 时 Non-monotonic DTS）；淡入淡出消除场景硬切；-t 精确控时长
-    # 注：xfade 0.4s 窗口内 A 尾段淡出与 B 头段淡入互补（最低亮度约 87%），不会出现暗谷
-    vf = (f"{kb}," if kb else "") + (
-        f"fade=t=in:st=0:d={fade:.2f},"
-        f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
-    args += ["-t", f"{duration:.3f}", "-vf", vf,
-             "-c:v", "libx264", "-pix_fmt", "yuv420p",
+    # 统一音频规格（避免 concat 时 Non-monotonic DTS）；段内淡入淡出柔化叠化族接缝
+    # （xfade 0.4s 窗口内 A 尾段淡出与 B 头段淡入互补，不会出现暗谷）；非叠化族接缝
+    # （wipe/slide 等）两侧 fade 必须抑制，否则转场半程画面发灰。-t 精确控时长
+    vf_parts: list[str] = []
+    if kb:
+        vf_parts.append(kb)
+    if fade_in:
+        vf_parts.append(f"fade=t=in:st=0:d={fade:.2f}")
+    if fade_out:
+        vf_parts.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
+    args += ["-t", f"{duration:.3f}"]
+    if vf_parts:
+        args += ["-vf", ",".join(vf_parts)]
+    args += ["-c:v", "libx264", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-ar", "44100", "-ac", "2", out.name]
     ffmpeg(args, cwd=workdir)
     return out
 
 
-def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path) -> Path:
+def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
+                        fade_in: bool = True, fade_out: bool = True) -> Path:
     """数字人镜头：以生成的数字人视频为画面，叠加 TTS 旁白音频。"""
     import shutil
     duration = scene.audio_duration or scene.duration_hint
@@ -853,12 +889,15 @@ def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path) -> Path:
     w, h = ctx.config["video"]["width"], ctx.config["video"]["height"]
     fade = float(ctx.config["video"].get("fade_duration", 0.2))
     fade_out_start = max(0.0, duration - fade)
+    vf_parts = [f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"]
+    if fade_in:
+        vf_parts.append(f"fade=t=in:st=0:d={fade:.2f}")
+    if fade_out:
+        vf_parts.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
     args += ["-map", "0:v:0", "-map", "1:a:0",
              "-t", f"{duration:.3f}",
-             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
-                    f"fade=t=in:st=0:d={fade:.2f},"
-                    f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}",
+             "-vf", ",".join(vf_parts),
              "-c:v", "libx264", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-ar", "44100", "-ac", "2", out.name]
     ffmpeg(args, cwd=workdir)
@@ -1025,12 +1064,16 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
 
     import shutil
     scene_videos: list[Path] = []
+    fade_in_flags, fade_out_flags = _fade_flags(storyboard.scenes)
     total = len(storyboard.scenes)
     for si, scene in enumerate(storyboard.scenes, 1):
+        idx = si - 1
         if (scene.type == SceneType.AVATAR_TALKING
                 and scene.visual.avatar_video_path
                 and Path(scene.visual.avatar_video_path).exists()):
-            scene_videos.append(_avatar_scene_video(ctx, scene, workdir))
+            scene_videos.append(_avatar_scene_video(
+                ctx, scene, workdir,
+                fade_in=fade_in_flags[idx], fade_out=fade_out_flags[idx]))
             scene.video_path = str(workdir / scene_videos[-1].name)
             continue
         card = cards_dir / f"scene_{scene.id:02d}.png"
@@ -1039,7 +1082,9 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
         shutil.copy(card, workdir / card.name)
         if scene.audio_path:
             shutil.copy(scene.audio_path, workdir / Path(scene.audio_path).name)
-        scene_videos.append(_scene_video(ctx, scene, card, workdir))
+        scene_videos.append(_scene_video(ctx, scene, card, workdir,
+                                         fade_in=fade_in_flags[idx],
+                                         fade_out=fade_out_flags[idx]))
         scene.video_path = str(workdir / scene_videos[-1].name)
 
     # 拼接：优先 xfade 交叉淡化（音轨 acrossfade 同步收缩）；段时长过短或
@@ -1052,7 +1097,7 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     xfade_ok = (len(scene_videos) > 1 and cross > 0
                 and min(durations) > cross * 2)
     if xfade_ok:
-        graph, _ = _xfade_graph(durations, cross)
+        graph, _ = _xfade_graph(durations, cross, _joint_transitions(storyboard.scenes))
         xargs: list[str] = []
         for p in scene_videos:
             xargs += ["-i", p.name]

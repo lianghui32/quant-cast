@@ -1,5 +1,7 @@
+from quant_cast.core.schemas import Scene, SceneType, Storyboard
 from quant_cast.stages.s1_parse import parse_markdown
-from quant_cast.stages.s2_script_storyboard import local_script, local_storyboard
+from quant_cast.stages.s2_script_storyboard import (local_script, local_storyboard,
+                                                    resolve_transitions)
 
 SAMPLE = """# 动量因子入门
 
@@ -33,3 +35,33 @@ def test_local_script_and_storyboard():
     assert sb.scenes[0].narration
     full = "".join(s.narration for s in sb.scenes)
     assert DISCLAIMER[:8] in full
+
+
+def test_resolve_transitions_pool_impact_and_rotation():
+    """转场池分配：冲击型镜头走专属转场（含首镜 hook）；其余首镜 fade、按池轮换。"""
+    sb = Storyboard(title="t", scenes=[
+        Scene(id=1, type=SceneType.HOOK_TEXT),      # 冲击型首镜 → zoomin（强开场）
+        Scene(id=2, type=SceneType.TEXT_CARD),      # 池[0]
+        Scene(id=3, type=SceneType.PRICE_TAG),      # 冲击型 → slideup
+        Scene(id=4, type=SceneType.SUMMARY),        # 池[1]
+    ])
+    resolve_transitions(sb, ["wipeleft", "zoomin"])
+    assert [s.transition for s in sb.scenes] == ["zoomin", "wipeleft", "slideup", "zoomin"]
+
+
+def test_resolve_transitions_defaults_and_invalid_pool():
+    """未启用池 → 全 fade；非法池元素剔除；显式指定的转场不被覆盖。"""
+    sb = Storyboard(title="t", scenes=[
+        Scene(id=1, type=SceneType.TEXT_CARD, transition="circleopen"),  # 人工指定
+        Scene(id=2, type=SceneType.SUMMARY),
+    ])
+    resolve_transitions(sb, [])
+    assert [s.transition for s in sb.scenes] == ["circleopen", "fade"]
+
+    sb2 = Storyboard(title="t", scenes=[
+        Scene(id=1, type=SceneType.TEXT_CARD),
+        Scene(id=2, type=SceneType.SUMMARY),
+        Scene(id=3, type=SceneType.TEXT_CARD),
+    ])
+    resolve_transitions(sb2, ["魔幻", "slideleft"])   # 笔误元素剔除，轮换不断
+    assert [s.transition for s in sb2.scenes] == ["fade", "slideleft", "slideleft"]

@@ -41,7 +41,9 @@ video:
   max_duration_sec: 90    # 科普短视频目标时长上限
   crf: 20
   renderer: ffmpeg_card   # ffmpeg_card | remotion
-  fade_duration: 0.2      # 场景间淡入淡出时长（秒），0 表示关闭
+  fade_duration: 0.2      # 镜头内淡入淡出时长（秒），柔化叠化族转场；0 表示关闭
+  xfade_duration: 0.4     # 镜头间接缝转场时长（秒），建议 ≤0.6s
+  # transition_pool: [zoomin, wipeleft]   # 全局转场池兜底；一般由 Profile 的 transitions.pool 指定
 
 subtitle:
   max_chars_per_line: 14

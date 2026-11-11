@@ -67,6 +67,23 @@ def test_rules_cover_profile_qc_and_runtime_constraints():
     assert all(r.severity in ("must", "should", "info") for r in sig.rules)
 
 
+def test_transition_pace_rule_and_qc_validation():
+    """转场节奏：配置 xfade_duration 时 Signal 生成规则，QC 用同一规则核对事实。"""
+    from quant_cast.core.signal_rules import validate_rules
+
+    raw = _cfg()
+    raw.raw["video"]["xfade_duration"] = 0.4
+    sig = build_signal(raw, "task_1", "s6_compose")
+    rule = next(r for r in sig.rules if r.id == "video.transition_pace")
+    assert rule.severity == "should" and sig.constraints["xfade_duration"] == 0.4
+
+    ok = validate_rules(sig, {"xfade_duration": 0.4})
+    assert ok["violations"] == [] and ok["warnings"] == []
+
+    slow = validate_rules(sig, {"xfade_duration": 1.2})
+    assert any("video.transition_pace" in w for w in slow["warnings"])
+
+
 def test_stage_sequence_and_next_stage():
     assert STAGE_ORDER[0] == "s1_parse"
     assert len(STAGE_ORDER) == 7

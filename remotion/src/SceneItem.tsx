@@ -1,7 +1,7 @@
 import React from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import {AbsoluteFill, Img, OffthreadVideo, interpolate, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, Easing, Img, OffthreadVideo, interpolate, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {PrismLight as SyntaxHighlighter} from 'react-syntax-highlighter';
 import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript';
 import python from 'react-syntax-highlighter/dist/esm/languages/prism/python';
@@ -21,6 +21,71 @@ const Fade: React.FC<{children: React.ReactNode}> = ({children}) => {
     extrapolateRight: 'clamp',
   });
   return <div style={{opacity}}>{children}</div>;
+};
+
+// 与 FFmpeg xfade 语义对齐的入场动效：叠化族沿用卡片自带 Fade（不重复包装），
+// 其余转场按接缝语义做位移/缩放/揭示，未知类型回退 fade。
+const FADE_FAMILY = new Set(['fade', 'dissolve', 'fadeblack', 'fadewhite']);
+
+const TransitionEnter: React.FC<{transition?: string; children: React.ReactNode}> = ({
+  transition,
+  children,
+}) => {
+  const frame = useCurrentFrame();
+  const name =
+    !transition || transition === 'auto' || FADE_FAMILY.has(transition)
+      ? 'fade'
+      : transition;
+  if (name === 'fade') {
+    return <>{children}</>;
+  }
+  const p = interpolate(frame, [0, 12], [0, 1], {
+    extrapolateRight: 'clamp',
+    easing: Easing.out(Easing.cubic),
+  });
+  const style: React.CSSProperties = {};
+  switch (name) {
+    case 'zoomin':
+    case 'circlecrop':
+      style.transform = `scale(${0.86 + 0.14 * p})`;
+      break;
+    case 'slideup':
+      style.transform = `translateY(${(1 - p) * 18}%)`;
+      break;
+    case 'slidedown':
+      style.transform = `translateY(${-(1 - p) * 18}%)`;
+      break;
+    case 'slideleft': // 新镜自右向左滑入
+      style.transform = `translateX(${(1 - p) * 30}%)`;
+      break;
+    case 'slideright':
+      style.transform = `translateX(${-(1 - p) * 30}%)`;
+      break;
+    case 'wipeleft':
+      style.clipPath = `inset(0 0 0 ${(1 - p) * 100}%)`; // 从右缘向左揭示
+      break;
+    case 'wiperight':
+      style.clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`;
+      break;
+    case 'wipeup':
+      style.clipPath = `inset(${(1 - p) * 100}% 0 0 0)`;
+      break;
+    case 'wipedown':
+      style.clipPath = `inset(0 0 ${(1 - p) * 100}% 0)`;
+      break;
+    case 'circleopen':
+      style.clipPath = `circle(${p * 150}% at 50% 50%)`;
+      break;
+    case 'horzopen':
+      style.clipPath = `inset(0 ${(1 - p) * 50}% 0 ${(1 - p) * 50}%)`;
+      break;
+    case 'vertopen':
+      style.clipPath = `inset(${(1 - p) * 50}% 0 ${(1 - p) * 50}% 0)`;
+      break;
+    default:
+      style.opacity = p;
+  }
+  return <AbsoluteFill style={style}>{children}</AbsoluteFill>;
 };
 
 const Center: React.FC<{children: React.ReactNode; top?: string}> = ({children, top}) => (
@@ -287,34 +352,37 @@ function AvatarCard({scene}: {scene: Scene}) {
 
 export const SceneItem: React.FC<{scene: Scene; theme: Theme}> = ({scene, theme}) => {
   const v = scene.visual ?? {};
-  switch (scene.type) {
-    case 'hook_text':
-      return <HookCard text={v.text ?? ''} theme={theme} />;
-    case 'text_card':
-      return <TextCard heading={v.heading} body={v.body} theme={theme} />;
-    case 'formula':
-      return <FormulaCard latex={v.latex ?? ''} theme={theme} />;
-    case 'code':
-      return <CodeCard scene={scene} theme={theme} />;
-    case 'summary':
-      return <SummaryCard points={v.points ?? []} theme={theme} />;
-    case 'disclaimer':
-      return <DisclaimerCard text={v.text} theme={theme} />;
-    case 'product_showcase':
-      return <ProductShowcaseCard scene={scene} theme={theme} />;
-    case 'price_tag':
-      return <PriceTagCard scene={scene} theme={theme} />;
-    case 'cta_end':
-      return <CtaCard text={v.text} theme={theme} />;
-    case 'illustration':
-      return <IllustrationCard scene={scene} theme={theme} />;
-    case 'avatar_talking':
-      return v.avatar_video_path ? (
-        <AvatarCard scene={scene} />
-      ) : (
-        <DisclaimerCard text={scene.narration} theme={theme} />
-      );
-    default:
-      return <DisclaimerCard text={v.text ?? scene.narration} theme={theme} />;
-  }
+  const body = (() => {
+    switch (scene.type) {
+      case 'hook_text':
+        return <HookCard text={v.text ?? ''} theme={theme} />;
+      case 'text_card':
+        return <TextCard heading={v.heading} body={v.body} theme={theme} />;
+      case 'formula':
+        return <FormulaCard latex={v.latex ?? ''} theme={theme} />;
+      case 'code':
+        return <CodeCard scene={scene} theme={theme} />;
+      case 'summary':
+        return <SummaryCard points={v.points ?? []} theme={theme} />;
+      case 'disclaimer':
+        return <DisclaimerCard text={v.text} theme={theme} />;
+      case 'product_showcase':
+        return <ProductShowcaseCard scene={scene} theme={theme} />;
+      case 'price_tag':
+        return <PriceTagCard scene={scene} theme={theme} />;
+      case 'cta_end':
+        return <CtaCard text={v.text} theme={theme} />;
+      case 'illustration':
+        return <IllustrationCard scene={scene} theme={theme} />;
+      case 'avatar_talking':
+        return v.avatar_video_path ? (
+          <AvatarCard scene={scene} />
+        ) : (
+          <DisclaimerCard text={scene.narration} theme={theme} />
+        );
+      default:
+        return <DisclaimerCard text={v.text ?? scene.narration} theme={theme} />;
+    }
+  })();
+  return <TransitionEnter transition={scene.transition}>{body}</TransitionEnter>;
 };

@@ -228,6 +228,7 @@ def run(ctx: Context) -> None:
             "drama_notice_ok": drama_ok,
             "max_subtitle_chars": _longest_srt_line(ctx.task_dir / "final.srt"),
             "duration": duration,
+            "xfade_duration": float(cfg["video"].get("xfade_duration", 0.4)),
             "scene_types": [s.type.value for s in storyboard.scenes],
             "corner_badge": bool(cfg.profile.get("corner_badge")),
         }

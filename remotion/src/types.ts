@@ -24,6 +24,7 @@ export interface Scene {
   audio_duration?: number;
   start?: number;
   end?: number;
+  transition?: string; // 进入本镜的转场（与 FFmpeg xfade 语义对齐）；"auto"/缺省 = fade
 }
 
 export interface Storyboard {

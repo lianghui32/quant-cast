@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class BlockType(str, Enum):
@@ -130,12 +130,29 @@ class CodeResult(BaseModel):
     source_path: str = ""
 
 
+# FFmpeg xfade 转场白名单（≥4.3 全量支持，zoomin 需 ≥5.0；本机 2025 构建均覆盖）。
+# 语义参考：wipeleft=画面从右缘向左揭示新镜，slideup=新镜自下而上滑入，其余同理。
+ALLOWED_TRANSITIONS: frozenset[str] = frozenset({
+    "fade", "dissolve", "fadeblack", "fadewhite",
+    "wipeleft", "wiperight", "wipeup", "wipedown",
+    "slideleft", "slideright", "slideup", "slidedown",
+    "smoothleft", "smoothright", "smoothup", "smoothdown",
+    "circleopen", "circleclose", "circlecrop", "rectcrop",
+    "horzopen", "horzclose", "vertopen", "vertclose",
+    "diagtl", "diagtr", "diagbl", "diagbr",
+    "radial", "pixelize", "zoomin", "hblur",
+    "hlslice", "hrslice", "vuslice", "vdslice",
+    "squeezeh", "squeezev", "wipetl", "wipetr", "wipebl", "wipebr",
+})
+
+
 class Scene(BaseModel):
     id: int
     type: SceneType
     narration: str = ""                 # 口播文本
     visual: SceneVisual = Field(default_factory=SceneVisual)
     duration_hint: float = 4.0
+    transition: str = "auto"            # 进入本镜的转场（与上一镜接缝处）；"auto"=由 s2 按 Profile 转场池分配
     # —— 以下由后续阶段回填 ——
     voice_id: str = "narrator"          # 预留：多角色配音（剧本 profile）
     audio_path: Optional[str] = None
@@ -144,6 +161,14 @@ class Scene(BaseModel):
     end: Optional[float] = None
     card_path: Optional[str] = None     # 场景卡片图
     video_path: Optional[str] = None    # 场景视频片段
+
+    @field_validator("transition")
+    @classmethod
+    def _check_transition(cls, v: str) -> str:
+        v = (v or "").strip().lower()
+        if v != "auto" and v not in ALLOWED_TRANSITIONS:
+            raise ValueError(f"未知转场 {v!r}（可用：fade/wipeleft/slideup/zoomin 等）")
+        return v
 
 
 class Storyboard(BaseModel):

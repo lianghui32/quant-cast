@@ -217,8 +217,38 @@ def test_xfade_graph_offsets():
     graph, total = _xfade_graph([3.0, 4.0, 5.0], 0.4)
     assert "offset=2.600" in graph and "offset=6.200" in graph
     assert graph.count("xfade=") == 2 and graph.count("acrossfade") == 2
+    assert graph.count("transition=fade") == 2      # 未指定转场池 → 全 fade
     assert graph.endswith("[aout]")
     assert abs(total - 11.2) < 1e-6
+
+
+def test_xfade_graph_per_joint_transitions():
+    """转场池落地：每个接缝用「进入下一镜」的转场；非法值回退 fade，数学不变。"""
+    from quant_cast.stages.s6_compose import _xfade_graph
+
+    graph, total = _xfade_graph([3.0, 4.0, 5.0], 0.4, ["zoomin", "wipeleft"])
+    assert "transition=zoomin" in graph and "transition=wipeleft" in graph
+    assert "offset=2.600" in graph and abs(total - 11.2) < 1e-6
+    # 非白名单值（含旧 storyboard 的 auto）不应进入 filter_complex
+    graph2, _ = _xfade_graph([3.0, 4.0, 5.0], 0.4, ["魔幻", "auto"])
+    assert "transition=fade" in graph2 and graph2.count("transition=") == 2
+
+
+def test_joint_transitions_and_fade_flags():
+    """接缝转场取值与段内 fade 抑制：非叠化族接缝两侧不叠加 fade，首末镜恒有软起。"""
+    from quant_cast.stages.s6_compose import _fade_flags, _joint_transitions
+
+    scenes = [
+        Scene(id=1, type=SceneType.HOOK_TEXT, transition="fade"),
+        Scene(id=2, type=SceneType.TEXT_CARD, transition="slideup"),
+        Scene(id=3, type=SceneType.SUMMARY, transition="auto"),
+    ]
+    assert _joint_transitions(scenes) == ["slideup", "fade"]   # auto 视为 fade
+    fin, fout = _fade_flags(scenes)
+    assert fin == [True, False, True]    # 镜2 经 slideup 进场 → 无淡入
+    assert fout == [False, True, True]   # 镜1→slideup 接缝 → 镜1 无淡出；末镜淡出恒开
+    fin1, fout1 = _fade_flags([Scene(id=1, type=SceneType.TEXT_CARD)])
+    assert fin1 == [True] and fout1 == [True]
 
 
 def test_default_bgm_asset_available():

@@ -169,6 +169,12 @@ def build_signal(config: AppConfig, task_id: str, stage: str,
         rules.append(ContextRule(
             id="video.max_duration_sec", severity="should", source="runtime",
             text=f"成片目标时长上限 {video['max_duration_sec']} 秒"))
+    if video.get("xfade_duration"):
+        constraints["xfade_duration"] = float(video["xfade_duration"])
+        rules.append(ContextRule(
+            id="video.transition_pace", severity="should", source="runtime",
+            text=f"场景转场时长 {float(video['xfade_duration']):.2f}s，"
+                 "建议不超过 0.6s（过长转场拖垮短视频节奏）"))
     if "width" in video and "height" in video:
         constraints["resolution"] = [video["width"], video["height"]]
     if subtitle.get("max_chars_per_line"):
