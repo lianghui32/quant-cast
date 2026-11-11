@@ -126,8 +126,9 @@ def load_config(profile: str = "quant_sci") -> AppConfig:
     style_name = profile_data.get("style", "quant_dark")
     style_data = _load_yaml(PROJECT_ROOT / "configs" / "styles" / f"{style_name}.yaml")
     merged = _deep_merge(base, {})
-    # 允许 profile 覆盖 qc / tts / image / avatar 等基础配置（如电商广告法词表、专属风险提示）
-    for key in ("qc", "tts", "image", "avatar"):
+    # 允许 profile 覆盖 qc / tts / image / avatar / subtitle 等基础配置
+    # （如电商广告法词表、专属风险提示、字幕样式预设）
+    for key in ("qc", "tts", "image", "avatar", "subtitle"):
         if key in profile_data:
             merged[key] = _deep_merge(merged.get(key, {}), profile_data[key])
     merged["profile_data"] = profile_data

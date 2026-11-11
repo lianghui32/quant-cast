@@ -924,17 +924,65 @@ def _mix_hex(c1: str, c2: str, t: float) -> str:
     return "#%02X%02X%02X" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
+# 字幕样式预设库：ASS force_style 字段集（字号/边距相对 ASS 虚拟分辨率 288）。
+# 颜色为 ASS &HAABBGGRR 格式（蓝绿红序，与 RGB 相反）；primary_colour 缺省 =
+# 按风格背景明暗自适应（浅底深字 / 深底白字）。预设可被 subtitle 配置的显式字段
+# 逐项覆盖；字段设为 null 表示「解钉」回落自动值。
+SUBTITLE_PRESETS: dict[str, dict] = {
+    "douyin": {      # 抖音经典：白字粗黑描边（默认；与历史输出逐字段一致）
+        "font_name": "Microsoft YaHei", "font_size": 15, "outline": 3,
+        "shadow": 1, "margin_v": 30, "outline_colour": "&H80000000",
+        "back_colour": "&H80000000", "border_style": 1, "alignment": 2,
+    },
+    "zongyi": {      # 综艺大字：更大字号加粗 + 加重描边阴影，信息冲击型（带货）
+        "font_name": "Microsoft YaHei", "font_size": 18, "outline": 4,
+        "shadow": 2, "margin_v": 34, "bold": 1, "outline_colour": "&H80000000",
+        "back_colour": "&H80000000", "border_style": 1, "alignment": 2,
+    },
+    "keji": {        # 科技蓝描边：白字亮蓝描边无阴影，深色背景适用（代码/量化）
+        "font_name": "Microsoft YaHei", "font_size": 15, "outline": 3,
+        "shadow": 0, "margin_v": 30, "primary_colour": "&H00FFFFFF",
+        "outline_colour": "&H00FF8658",              # #58A6FF（BGR 序）
+        "back_colour": "&H80000000", "border_style": 1, "alignment": 2,
+    },
+    "jianjie": {     # 极简：细描边无阴影小字号，弱化字幕存在感（叙事/剧情）
+        "font_name": "Microsoft YaHei", "font_size": 13, "outline": 1,
+        "shadow": 0, "margin_v": 26, "outline_colour": "&H80000000",
+        "back_colour": "&H80000000", "border_style": 1, "alignment": 2,
+    },
+}
+DEFAULT_SUBTITLE_PRESET = "douyin"
+
+_ASS_KEYS = {"font_name": "FontName", "font_size": "FontSize",
+             "primary_colour": "PrimaryColour", "outline_colour": "OutlineColour",
+             "back_colour": "BackColour", "bold": "Bold",
+             "border_style": "BorderStyle", "outline": "Outline",
+             "shadow": "Shadow", "alignment": "Alignment", "margin_v": "MarginV"}
+_ASS_FIELD_ORDER = ("font_name", "font_size", "primary_colour", "outline_colour",
+                    "back_colour", "bold", "border_style", "outline",
+                    "shadow", "alignment", "margin_v")
+
+
 def _subtitle_style(cfg) -> str:
-    sub = cfg["subtitle"]
-    bg = cfg.style.get("colors", {}).get("background", "#000000")
-    # 浅色背景自动用深色字幕，深色背景用白字（白字白底会导致字幕不可读）
-    primary = sub.get("primary_colour",
-                      "&H00141414" if _hex_luma(bg) > 128 else "&H00FFFFFF")
-    return (f"FontName=Microsoft YaHei,FontSize={sub.get('font_size', 15)},"
-            f"PrimaryColour={primary},OutlineColour=&H80000000,"
-            f"BackColour=&H80000000,BorderStyle=1,"
-            f"Outline={sub.get('outline', 3)},Shadow={sub.get('shadow', 1)},"
-            f"Alignment=2,MarginV={sub.get('margin_v', 30)}")
+    """解析字幕样式：preset 预设为基底 → subtitle 显式字段覆盖 → 主色自适应兜底。
+
+    未知预设回退 douyin（配置笔误不阻断成片）；douyin + 默认配置与历史输出
+    逐字段一致。
+    """
+    sub = dict(cfg["subtitle"])
+    preset = SUBTITLE_PRESETS.get(str(sub.get("preset") or DEFAULT_SUBTITLE_PRESET))
+    if preset is None:
+        preset = SUBTITLE_PRESETS[DEFAULT_SUBTITLE_PRESET]
+    style = {**preset}
+    # 显式配置覆盖预设（null = 解钉回落预设/自动值，故过滤 None）
+    style.update({k: v for k, v in sub.items() if k in _ASS_KEYS and v is not None})
+    if "primary_colour" not in style:
+        bg = cfg.style.get("colors", {}).get("background", "#000000")
+        # 浅色背景自动用深色字幕，深色背景用白字（白字白底会导致字幕不可读）
+        style["primary_colour"] = ("&H00141414" if _hex_luma(bg) > 128
+                                   else "&H00FFFFFF")
+    return ",".join(f"{_ASS_KEYS[k]}={style[k]}"
+                    for k in _ASS_FIELD_ORDER if k in style)
 
 
 def _concat_audio(ctx: Context, storyboard: Storyboard, workdir: Path) -> Path:

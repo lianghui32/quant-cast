@@ -50,11 +50,15 @@ video:
   # transition_pool: [zoomin, wipeleft]   # 全局转场池兜底；一般由 Profile 的 transitions.pool 指定
 
 subtitle:
+  preset: douyin          # 样式预设：douyin(抖音白字黑描边) | zongyi(综艺大字加粗) |
+                          # keji(科技蓝描边，深色背景) | jianjie(极简细描边)；Profile 可覆盖
   max_chars_per_line: 14
-  font_size: 15           # ASS force_style 字号（相对虚拟分辨率 288，≈成片 100px）
-  margin_v: 30            # ASS MarginV 单位（288 虚拟高度下 30 ≈ 距底部 200px）
-  outline: 3              # 描边宽度（相对 PlayRes 288，约成片 20px，抖音大字幕风格）
-  shadow: 1               # 阴影深度，增强对比度
+  # 以下字段可逐项覆盖预设（相对 ASS 虚拟分辨率 288；设为 null = 回落预设/自动值）：
+  # font_size: 15                # 字号，≈成片 100px
+  # margin_v: 30                 # 距底部边距，≈200px
+  # outline: 3                   # 描边宽度，≈成片 20px
+  # shadow: 1                    # 阴影深度
+  # primary_colour: "&H00FFFFFF" # 缺省按风格背景明暗自适应（浅底深字/深底白字）
 
 qc:
   sensitive_words: ["稳赚", "保本", "百分百", "无风险", "翻倍",

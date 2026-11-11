@@ -18,9 +18,50 @@ def test_subtitle_colour_adapts_to_background():
     bright = load_config("ecom_selling")   # promo_bright 背景 #FFF6EC（浅）
     assert "&H00FFFFFF" in _subtitle_style(dark)     # 深背景 → 白字
     assert "&H00141414" in _subtitle_style(bright)   # 浅背景 → 深字
-    # 抖音大字幕：粗描边 + 阴影
+    # 抖音经典预设：粗描边 + 阴影
     assert "Outline=3" in _subtitle_style(dark)
-    assert "Shadow=1" in _subtitle_style(bright)
+    # 电商走综艺大字预设（zongyi）：更大字号加粗 + 加重阴影
+    zongyi = _subtitle_style(bright)
+    assert "FontSize=18" in zongyi and "Outline=4" in zongyi
+    assert "Shadow=2" in zongyi and "Bold=1" in zongyi
+
+
+def test_subtitle_preset_resolution_and_overrides():
+    """字幕预设：douyin=历史输出；预设切换/显式覆盖/未知回退/null 解钉全部正确。"""
+    from quant_cast.core.config import AppConfig
+    from quant_cast.stages.s6_compose import SUBTITLE_PRESETS
+
+    def _cfg(subtitle):
+        return AppConfig({
+            "paths": {"runs": "data/runs", "output": "data/output"},
+            "video": {"renderer": "ffmpeg_card", "width": 1080, "height": 1920},
+            "subtitle": subtitle,
+            "profile_data": {}, "runtime": {"strict": False},
+            "style_data": {"colors": {"background": "#0E1420"}},   # 深色背景
+        }, "quant_sci")
+
+    # douyin 预设 = 历史输出（含自动主色），字段序与旧实现一致
+    s = _subtitle_style(_cfg({"preset": "douyin", "max_chars_per_line": 14}))
+    assert s == ("FontName=Microsoft YaHei,FontSize=15,PrimaryColour=&H00FFFFFF,"
+                 "OutlineColour=&H80000000,BackColour=&H80000000,BorderStyle=1,"
+                 "Outline=3,Shadow=1,Alignment=2,MarginV=30")
+    # 科技蓝：钉死白字 + 亮蓝描边（#58A6FF 的 BGR 序）
+    s_keji = _subtitle_style(_cfg({"preset": "keji"}))
+    assert "PrimaryColour=&H00FFFFFF" in s_keji
+    assert "OutlineColour=&H00FF8658" in s_keji and "Shadow=0" in s_keji
+    # 显式字段覆盖预设；null = 解钉回落自动色
+    s_over = _subtitle_style(_cfg({"preset": "keji", "font_size": 11, "shadow": None}))
+    assert "FontSize=11" in s_over and "Shadow=0" in s_over      # null 解钉回预设值
+    # 未知预设回退 douyin（配置笔误不炸流水线）
+    assert "FontSize=15" in _subtitle_style(_cfg({"preset": "魔幻字幕"}))
+    # 浅色背景 + 未钉主色 → 自动深字
+    cfg_bright = AppConfig({
+        "paths": {}, "video": {"renderer": "ffmpeg_card"}, "subtitle": {"preset": "zongyi"},
+        "profile_data": {}, "runtime": {"strict": False},
+        "style_data": {"colors": {"background": "#FFF6EC"}},
+    }, "quant_sci")
+    assert "PrimaryColour=&H00141414" in _subtitle_style(cfg_bright)
+    assert len(SUBTITLE_PRESETS) == 4
 
 
 def _renderer(w: int = 720, h: int = 1280) -> CardRenderer:
