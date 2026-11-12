@@ -806,6 +806,17 @@ class PreviewCardRequest(BaseModel):
     set_overrides: list[str] | None = None   # style 点路径覆盖，同 render-one --set
 
 
+def _resolve_project_path(rel: str) -> Path:
+    """解析项目内路径（相对项目根或绝对），确保落在项目根内（防任意文件读取）。"""
+    p = Path(rel)
+    resolved = (p if p.is_absolute() else PROJECT_ROOT / p).resolve()
+    try:
+        resolved.relative_to(PROJECT_ROOT.resolve())
+    except ValueError:
+        raise HTTPException(400, f"路径必须位于项目目录内: {rel}")
+    return resolved
+
+
 def _resume_hint(changed: list[str]) -> str:
     """口播/音色/时长变更会改变时间轴，需从 s5 重跑；纯视觉变更从 s6 重渲即可。"""
     return ("s5_tts" if {"narration", "voice_id", "duration_hint"} & set(changed)
@@ -828,9 +839,12 @@ def _set_style_paths(style: dict, pairs: list[str]) -> None:
             raise HTTPException(
                 400, f"覆盖键不存在: {key}（可用键见 configs/styles/*.yaml）")
         try:
-            node[keys[-1]] = json.loads(val)     # 数字/布尔/数组按 JSON 解析
+            parsed = json.loads(val)             # 数字/布尔/数组按 JSON 解析
         except ValueError:
-            node[keys[-1]] = val                 # 其余按原始字符串
+            parsed = val                         # 其余按原始字符串
+        if isinstance(node[keys[-1]], str) and not isinstance(parsed, str):
+            raise HTTPException(400, f"覆盖值应为字符串: {key}")
+        node[keys[-1]] = parsed
 
 
 @app.patch("/runs/{task_id}/storyboard")
@@ -843,8 +857,10 @@ def patch_storyboard(task_id: str, req: StoryboardEditRequest) -> dict:
     """
     from pydantic import ValidationError
 
-    from ..core.schemas import ALLOWED_TRANSITIONS, Storyboard
+    from ..core.schemas import (ALLOWED_TRANSITIONS, FILTER_PRESETS,
+                            Storyboard)
 
+    _check_task_id(task_id)
     if not _runs_dir(task_id).exists():
         raise HTTPException(404, "任务不存在")
     active = _get_task(task_id)
@@ -875,6 +891,8 @@ def patch_storyboard(task_id: str, req: StoryboardEditRequest) -> dict:
             raise HTTPException(400, f"不允许编辑的字段: {sorted(unknown)}（可用: "
                                      f"{sorted(_SCENE_FIELDS | {'visual'})}）")
         visual_fields = req.fields.get("visual") or {}
+        if not isinstance(visual_fields, dict):
+            raise HTTPException(400, "visual 必须是对象（dict）")
         bad_visual = set(visual_fields) - _VISUAL_FIELDS
         if bad_visual:
             raise HTTPException(400, f"不允许编辑的 visual 字段: {sorted(bad_visual)}")
@@ -894,12 +912,36 @@ def patch_storyboard(task_id: str, req: StoryboardEditRequest) -> dict:
             if not 0.5 <= d <= 30:
                 raise HTTPException(400, "duration_hint 需在 0.5–30 秒之间")
             req.fields["duration_hint"] = d
+        if "filter" in req.fields:
+            f = str(req.fields["filter"]).strip()
+            if f.lower().startswith("lut:"):
+                lut = _resolve_project_path(f[4:].strip())
+                if not lut.exists():
+                    raise HTTPException(400, f"LUT 文件不存在: {lut}")
+            elif f and f.lower() not in FILTER_PRESETS:
+                raise HTTPException(400, f"未知滤镜 {f!r}（可用见 core/schemas.FILTER_PRESETS）")
+        if "overlay" in (req.fields.get("visual") or {}):
+            ov = req.fields["visual"]["overlay"]
+            opath = str(ov.get("path") or "") if isinstance(ov, dict) else ""
+            if opath:
+                _resolve_project_path(opath)     # 防任意本地文件读取
+        # 值级 diff：只有真正变化的键才计入 changed——SPA 全量回传时，
+        # 未改动的口播不会把重渲起点误升到 s5_tts（避免全量重配音）
+        changed: list[str] = []
         for key, val in req.fields.items():
             if key == "visual":
-                scene.setdefault("visual", {}).update(val)
+                vis = scene.setdefault("visual", {})
+                for vk, vv in val.items():
+                    if vis.get(vk) != vv:
+                        vis[vk] = vv
+                        changed.append(f"visual.{vk}")
             else:
-                scene[key] = val
-        changed = sorted(req.fields.keys())
+                if scene.get(key) != val:
+                    scene[key] = val
+                    changed.append(key)
+        if not changed:
+            return {"ok": True, "seq": None, "changed": [],
+                    "resume_from": "s6_compose", "noop": True}
         resume_from = _resume_hint(changed)
     else:
         raise HTTPException(400, f"未知 op={req.op}（update | delete）")
@@ -913,9 +955,10 @@ def patch_storyboard(task_id: str, req: StoryboardEditRequest) -> dict:
         raise HTTPException(400, f"修改后的分镜未通过 schema 校验（{loc}）: {first.get('msg')}")
 
     journal = _journal_for(task_id)
-    journal.start("edit_storyboard")
-    sb_file.write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
-    rec = journal.commit("edit_storyboard")
+    with _ROLLBACK_LOCK:
+        journal.start("edit_storyboard")
+        sb_file.write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
+        rec = journal.commit("edit_storyboard")
     return {"ok": True, "seq": rec.seq, "changed": changed,
             "resume_from": resume_from, "snapshot": rec.snapshot}
 
@@ -926,8 +969,12 @@ def preview_card(task_id: str, req: PreviewCardRequest) -> dict:
     from ..core.schemas import Storyboard
     from ..stages.s6_compose import CardRenderer
 
+    _check_task_id(task_id)
     if not _runs_dir(task_id).exists():
         raise HTTPException(404, "任务不存在")
+    active = _get_task(task_id)
+    if active and active.get("status") in ("queued", "running"):
+        raise HTTPException(409, "任务正在运行，无法预览")
     sb_file = _runs_dir(task_id) / "storyboard.json"
     if not sb_file.exists():
         raise HTTPException(404, "任务还没有 storyboard.json（先跑完 s2）")

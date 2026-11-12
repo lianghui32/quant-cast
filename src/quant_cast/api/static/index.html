@@ -847,6 +847,7 @@ function renderStages(stages) {
   }).join("");
 }
 async function loadActiveTab() {
+  if (editFormOpen) return;                 // 编辑中：跳过 tab 重渲染
   const active = document.querySelector(".tabs button.active")?.dataset.tab || "storyboard";
   const box = document.getElementById("tabContent");
   try {
@@ -869,6 +870,7 @@ const TRANSITIONS = ["auto", "fade", "dissolve", "fadeblack", "fadewhite",
   "squeezeh", "squeezev", "wipetl", "wipetr", "wipebl", "wipebr"];
 let storyboardData = null;          // 最近一次加载的分镜（编辑表单回填用）
 let resumeFromHint = "s6_compose";  // 最近一次编辑提示的重渲起点
+let editFormOpen = false;           // 编辑表单打开期间轮询不刷新 tab（防清空输入）
 
 async function renderStoryboard() {
   const sb = await api(`/tasks/${selectedTaskId}/storyboard`);
@@ -911,7 +913,7 @@ function _visualRest(v, shown) {
 
 function toggleEditScene(id) {
   const box = document.getElementById(`edit_${id}`);
-  if (!box.hidden) { box.hidden = true; return; }
+  if (!box.hidden) { box.hidden = true; editFormOpen = false; return; }
   const s = (storyboardData?.scenes || []).find(x => x.id === id);
   if (!s) return toast("分镜数据未加载");
   const shown = ["text", "heading", "body", "price"];
@@ -937,9 +939,15 @@ function toggleEditScene(id) {
     <label>动效（仅 Remotion 渲染器支持）</label>
     <select id="e_effect_${id}">${opt(["none", "card_flip", "pop_in", "number_roll"], s.effect || "none")}</select>
     <label>滤镜（LUT 仅 ffmpeg_card 支持，需 storyboard 里填 lut:路径）</label>
-    <select id="e_filter_${id}">${opt(["", "grayscale", "sepia", "invert", "warm", "cool", "fade"],
-      s.filter && s.filter.startsWith("lut:") ? "" : (s.filter || ""))}
-      ${s.filter && s.filter.startsWith("lut:") ? `<option value="${escapeHtml(s.filter)}" selected>lut:（当前 LUT）</option>` : ""}</select>
+    <select id="e_filter_${id}">${(() => {
+      const presets = ["", "grayscale", "sepia", "invert", "warm", "cool", "fade"];
+      const isLut = s.filter && s.filter.startsWith("lut:");
+      const cur = isLut ? " lut" : (s.filter || "");
+      let html = presets.map(t =>
+        `<option value="${t}"${t === cur ? " selected" : ""}>${t === "" ? "（无滤镜）" : t}</option>`).join("");
+      if (isLut) html += `<option value="${escapeHtml(s.filter)}" selected>lut:（当前 LUT）</option>`;
+      return html;
+    })()}</select>
     <label>其余 visual 字段（JSON；stats/messages/latex 等）</label>
     <textarea id="e_json_${id}" rows="4">${escapeHtml(JSON.stringify(rest, null, 1))}</textarea>
     <div style="margin-top:8px">
@@ -947,6 +955,7 @@ function toggleEditScene(id) {
       <button class="mini" onclick="toggleEditScene(${id})">取消</button>
     </div>`;
   box.hidden = false;
+  editFormOpen = true;
 }
 
 async function saveScene(id) {
@@ -970,8 +979,10 @@ async function saveScene(id) {
     const r = await api(`/runs/${selectedTaskId}/storyboard`, {
       method: "PATCH", body: JSON.stringify({ scene_id: id, op: "update", fields }),
     });
-    resumeFromHint = r.resume_from;
-    toast(`镜头 ${id} 已保存（事务 #${r.seq}），建议从 ${r.resume_from} 重渲染`);
+    resumeFromHint = (r.resume_from === "s5_tts" || resumeFromHint === "s5_tts")
+      ? "s5_tts" : "s6_compose";            // 累积水位：s5 提示不被后续 s6 提示降级
+    editFormOpen = false;
+    toast(`镜头 ${id} 已保存（事务 #${r.seq}），建议从 ${resumeFromHint} 重渲染`);
     await loadActiveTab();
   } catch (err) { toast("保存失败：" + err.message); }
 }
@@ -982,8 +993,8 @@ async function deleteScene(id) {
     const r = await api(`/runs/${selectedTaskId}/storyboard`, {
       method: "PATCH", body: JSON.stringify({ scene_id: id, op: "delete" }),
     });
-    resumeFromHint = r.resume_from;
-    toast(`镜头 ${id} 已删除（事务 #${r.seq}），建议从 ${r.resume_from} 重渲染`);
+    resumeFromHint = "s5_tts";               // 删除改变时间轴，必然需要重配音
+    toast(`镜头 ${id} 已删除（事务 #${r.seq}），建议从 ${resumeFromHint} 重渲染`);
     await loadActiveTab();
   } catch (err) { toast("删除失败：" + err.message); }
 }
@@ -1005,6 +1016,7 @@ async function rerenderStoryboard() {
       method: "POST", body: JSON.stringify({ from_stage: resumeFromHint }),
     });
     toast(`已开始从 ${resumeFromHint} 重渲染`);
+    resumeFromHint = "s6_compose";           // 重渲已覆盖累积改动，水位复位
     restartPolling();
     setTimeout(() => { loadDetail(); loadRuns(); }, 400);
   } catch (err) { toast("重渲染失败：" + err.message); }
