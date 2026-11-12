@@ -16,6 +16,10 @@
 - **多角色对话配音**：creator_story 的 HR/我/妈妈各一声线，纯对话镜头逐句分音、金句卡专属强调音色
 - **剪映草稿导出**：s8 随发布产出剪映草稿包（主视频/配音/BGM/字幕四轨），「AI 成片 + 剪映精修」混合流程
 - **分镜编辑器**：前端可视化微调口播/文案/时长/音色/转场（字段级 PATCH + 事务留痕可回滚）+ 单卡秒级预览 + 按提示重渲染，AI 生成→人工微调→重出成片闭环
+- **视觉增强**：逐场景滤镜/LUT（6 预置 + .cube）、贴纸 + Lottie 动效叠加、动效模板（翻转入场/气泡弹出/数字滚动，Remotion 专属）
+- **图生视频**：illustration 配图生成动态镜头（mock/dashscope/comfyui，默认关闭 opt-in）
+- **ASR 字幕校准**：faster-whisper 词级对齐纠错（opt-in，漂移超阈值才平移）
+- **能力账本**：docs/capabilities/requirements.json 机器可读 + scripts/verify_capabilities.py 校验
 - **LLM 优雅降级**：无 API key 自动切本地确定性构建器，整条流水线行为不变、始终可跑
 - **断点续跑 + 质检门禁**：中间产物全 JSON 化、可复跑可审计；敏感词 / 价格一致性 / 技术规格自动质检
 - **多渠道入口**：CLI / REST API / 前端可视化控制台 / Streamlit WebUI / LangGraph 人工审核 / n8n 触发分发
@@ -156,6 +160,24 @@ python -m quant_cast.cli run-batch data/inputs/*.json --profile ecom_selling
 - `POST /runs/{task_id}/preview-card`：单镜头卡片秒级渲染（不触发 LLM/TTS/合成），支持 `set_overrides` 样式点路径覆盖（同 render-one --set）；
 - 重渲染复用既有 `POST /tasks/{id}/resume`：改口播/音色/时长 → 提示从 `s5_tts` 重配音；纯视觉/转场 → 从 `s6_compose` 直接重渲；
 - 删除镜头自动重编号（保留至少一镜）；删除与编辑均可经事务日志回滚。
+
+### 视觉增强（滤镜 / 贴纸 / 动效）
+
+- **逐场景滤镜**：`Scene.filter`（grayscale/sepia/invert/warm/cool/fade 预置，或 `lut:assets/luts/xxx.cube`）；ffmpeg 用全版本通用滤镜实现，Remotion 用 CSS filter；assets/luts 由 `scripts/make_luts.py` 生成；
+- **贴纸/Lottie**：`SceneVisual.overlay`（type=image 双渲染器 / type=lottie 仅 Remotion）；九宫格定位 + 缩放 + 透明度；assets/lotties 由 `scripts/make_lotties.py` 生成（弹跳圆点/扫过星标）；
+- **动效模板**：`Scene.effect`（card_flip/pop_in/number_roll，Remotion 专属）；number_roll 会把 stat_card 大数字 / price_tag 价格做滚动动画；ffmpeg_card 下忽略并有 Signal info 提示。
+
+### 图生视频（可选，opt-in）
+
+`image2video.provider`（默认 off）：illustration 配图生成动态镜头，回填 `visual.video_path`，s6 优先用视频素材。provider=mock（zoompan 缓推，零依赖）/ dashscope（按秒计费，endpoint 首跑真实 key 可能需微调）/ comfyui（工作流模板 `configs/comfyui/i2v_workflow.json` 按本机节点微调）。
+
+### ASR 字幕校准（可选，opt-in）
+
+`uv sync --extra asr` + `tts.asr_calibration: true` 后，s5 用 faster-whisper 对每段配音做词级对齐：首词对齐估计漂移，超过 `tts.asr_drift_threshold`（默认 0.2s）才平移字幕；校准失败自动回退 TTS 原生时间戳。首次运行自动下载模型（base ≈145MB），缓存后离线。
+
+### 能力账本
+
+`docs/capabilities/requirements.json` 机器可读（verified/implemented/partial/blocked 四档口径，evidence 指向测试文件）；`uv run python scripts/verify_capabilities.py [--update]` 跑 evidence 测试集并回写 last_verified。implemented 条目的真机/真实环境缺口如实写在 notes 里——账本不掩盖缺口。
 
 ```bash
 # Remotion：先在 remotion/ 下 npm install（首次渲染会自动下载无头 Chrome）
@@ -427,7 +449,7 @@ Remotion 侧另有类型与打包校验：`cd remotion && npx tsc --noEmit && np
 ## 后续可选（Roadmap）
 
 - **Manim 公式动画**：当前公式为 matplotlib / KaTeX 静态渲染，可加 3Blue1Brown 式动画公式镜头
-- **ASR 字幕校准**：接入 faster-whisper 对 TTS 字幕做词级对齐纠错
 - **Dify 协作画布**：脚本 / 分镜环节的低代码副本，供编导 / 运营自行调整 prompt
-- **剪映草稿导出**：`pyJianYingDraft` 生成草稿，支持「AI 生成 + 人工精修」混合流程
 - **生产化队列**：Redis + arq 替换内存任务表，支撑大规模批量生产
+
+> 已完成（自 Roadmap 毕业）：ASR 字幕校准（opt-in，见 ASR 字幕校准小节）、剪映草稿导出（见剪映草稿导出小节）、多音色 TTS、转场库、接缝音效、字幕预设、分镜编辑器。
