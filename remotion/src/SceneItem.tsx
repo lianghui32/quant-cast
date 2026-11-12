@@ -27,6 +27,27 @@ const Fade: React.FC<{children: React.ReactNode}> = ({children}) => {
 // 其余转场按接缝语义做位移/缩放/揭示，未知类型回退 fade。
 const FADE_FAMILY = new Set(['fade', 'dissolve', 'fadeblack', 'fadewhite']);
 
+// 逐场景滤镜（与 schemas.FILTER_PRESETS 的 css 键一一对应；LUT 仅 ffmpeg_card 支持）
+const FILTER_CSS: Record<string, string> = {
+  grayscale: 'saturate(0)',
+  sepia: 'sepia(1)',
+  invert: 'invert(1)',
+  warm: 'sepia(0.25) saturate(1.15)',
+  cool: 'saturate(1.05) hue-rotate(15deg)',
+  fade: 'saturate(0.65) contrast(0.9)',
+};
+
+const FilterWrap: React.FC<{filter?: string; children: React.ReactNode}> = ({
+  filter,
+  children,
+}) => {
+  const css = filter ? FILTER_CSS[filter] : undefined;
+  if (!css) {
+    return <>{children}</>;
+  }
+  return <AbsoluteFill style={{filter: css}}>{children}</AbsoluteFill>;
+};
+
 const TransitionEnter: React.FC<{transition?: string; children: React.ReactNode}> = ({
   transition,
   children,
@@ -384,5 +405,9 @@ export const SceneItem: React.FC<{scene: Scene; theme: Theme}> = ({scene, theme}
         return <DisclaimerCard text={v.text ?? scene.narration} theme={theme} />;
     }
   })();
-  return <TransitionEnter transition={scene.transition}>{body}</TransitionEnter>;
+  return (
+    <FilterWrap filter={scene.filter}>
+      <TransitionEnter transition={scene.transition}>{body}</TransitionEnter>
+    </FilterWrap>
+  );
 };

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -16,6 +18,16 @@ def _run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess
 
 def ffmpeg(args: list[str], cwd: Path | None = None) -> None:
     _run(["ffmpeg", "-hide_banner", "-y", *args], cwd=cwd)
+
+
+@lru_cache(maxsize=None)
+def has_ffmpeg_filter(name: str) -> bool:
+    """探测当前 FFmpeg 构建是否支持某滤镜（结果缓存，一次进程只查一次）。"""
+    try:
+        proc = _run(["ffmpeg", "-hide_banner", "-filters"])
+    except Exception:  # noqa: BLE001 - ffmpeg 缺失等环境问题一律视为不支持
+        return False
+    return bool(re.search(rf"\b{re.escape(name)}\b", proc.stdout))
 
 
 def ffprobe_json(path: Path) -> dict:

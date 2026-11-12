@@ -146,6 +146,22 @@ ALLOWED_TRANSITIONS: frozenset[str] = frozenset({
 })
 
 
+# 逐场景滤镜预置：name → ffmpeg / Remotion(CSS) 两种实现的表达式。
+# ffmpeg 表达式只用全版本通用滤镜（eq/hue/colorchannelmixer/negate/colorbalance）；
+# LUT 走 "lut:<路径>" 前缀（lut3d 仅 ffmpeg_card 支持，Remotion 侧回退无滤镜）。
+FILTER_PRESETS: dict[str, dict[str, str]] = {
+    "grayscale": {"ffmpeg": "eq=saturation=0", "css": "saturate(0)"},
+    "sepia": {"ffmpeg": "colorchannelmixer=0.393:0.769:0.189:0.349:0.686:0.168:0.272:0.534:0.131",
+              "css": "sepia(1)"},
+    "invert": {"ffmpeg": "negate", "css": "invert(1)"},
+    "warm": {"ffmpeg": "colorbalance=rs=0.15:bs=-0.15", "css": "sepia(0.25) saturate(1.15)"},
+    "cool": {"ffmpeg": "colorbalance=rs=-0.15:bs=0.15",
+             "css": "saturate(1.05) hue-rotate(15deg)"},
+    "fade": {"ffmpeg": "eq=saturation=0.65:contrast=0.9:brightness=0.03",
+             "css": "saturate(0.65) contrast(0.9)"},
+}
+
+
 class Scene(BaseModel):
     id: int
     type: SceneType
@@ -153,6 +169,7 @@ class Scene(BaseModel):
     visual: SceneVisual = Field(default_factory=SceneVisual)
     duration_hint: float = 4.0
     transition: str = "auto"            # 进入本镜的转场（与上一镜接缝处）；"auto"=由 s2 按 Profile 转场池分配
+    filter: str = ""                    # 逐场景滤镜：预置名 / "lut:<路径>"；空 = 无滤镜
     # —— 以下由后续阶段回填 ——
     voice_id: str = "narrator"          # 预留：多角色配音（剧本 profile）
     audio_path: Optional[str] = None
@@ -169,6 +186,15 @@ class Scene(BaseModel):
         if v != "auto" and v not in ALLOWED_TRANSITIONS:
             raise ValueError(f"未知转场 {v!r}（可用：fade/wipeleft/slideup/zoomin 等）")
         return v
+
+    @field_validator("filter")
+    @classmethod
+    def _check_filter(cls, v: str) -> str:
+        v = (v or "").strip().lower()
+        if not v or v.startswith("lut:") or v in FILTER_PRESETS:
+            return v
+        raise ValueError(f"未知滤镜 {v!r}（可用预置：{'、'.join(FILTER_PRESETS)}；"
+                         "或 lut:<路径>）")
 
 
 class Storyboard(BaseModel):

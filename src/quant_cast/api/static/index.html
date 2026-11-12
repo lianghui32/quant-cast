@@ -934,6 +934,10 @@ function toggleEditScene(id) {
     <input id="e_voice_${id}" value="${escapeHtml(s.voice_id || "narrator")}" placeholder="narrator">
     <label>转场（进入本镜，与上一镜接缝处）</label>
     <select id="e_trans_${id}">${opt(TRANSITIONS, s.transition)}</select>
+    <label>滤镜（LUT 仅 ffmpeg_card 支持，需 storyboard 里填 lut:路径）</label>
+    <select id="e_filter_${id}">${opt(["", "grayscale", "sepia", "invert", "warm", "cool", "fade"],
+      s.filter && s.filter.startsWith("lut:") ? "" : (s.filter || ""))}
+      ${s.filter && s.filter.startsWith("lut:") ? `<option value="${escapeHtml(s.filter)}" selected>lut:（当前 LUT）</option>` : ""}</select>
     <label>其余 visual 字段（JSON；stats/messages/latex 等）</label>
     <textarea id="e_json_${id}" rows="4">${escapeHtml(JSON.stringify(rest, null, 1))}</textarea>
     <div style="margin-top:8px">
@@ -956,6 +960,7 @@ async function saveScene(id) {
     duration_hint: parseFloat(val("e_dur")) || 4,
     voice_id: val("e_voice").trim() || "narrator",
     transition: val("e_trans"),
+    filter: val("e_filter"),
     visual,
   };
   try {

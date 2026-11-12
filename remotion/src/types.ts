@@ -25,6 +25,7 @@ export interface Scene {
   start?: number;
   end?: number;
   transition?: string; // 进入本镜的转场（与 FFmpeg xfade 语义对齐）；"auto"/缺省 = fade
+  filter?: string;     // 逐场景滤镜预置名；LUT 仅 ffmpeg_card 支持，Remotion 回退无滤镜
 }
 
 export interface Storyboard {

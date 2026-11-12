@@ -13,9 +13,9 @@ import matplotlib.pyplot as plt
 from PIL import Image, ImageDraw, ImageFont
 
 from ..core.config import PROJECT_ROOT
-from ..core.media import ffmpeg, ffprobe_duration
+from ..core.media import ffmpeg, ffprobe_duration, has_ffmpeg_filter
 from ..core.pipeline import Context
-from ..core.schemas import ALLOWED_TRANSITIONS, Scene, SceneType, Storyboard
+from ..core.schemas import ALLOWED_TRANSITIONS, FILTER_PRESETS, Scene, SceneType, Storyboard
 
 _plt_rcparams_done = False
 
@@ -834,6 +834,28 @@ def _fade_flags(scenes: list[Scene]) -> tuple[list[bool], list[bool]]:
     return fade_in, fade_out
 
 
+def _filter_chain(scene: Scene, workdir: Path) -> str:
+    """场景滤镜表达式（预置名或 LUT），空串 = 无滤镜。
+
+    LUT 文件复制进 workdir 再以纯文件名引用，规避 filter_complex 里的路径转义；
+    lut3d 可用性按当前 FFmpeg 构建探测，缺失时给出可操作的报错。
+    """
+    import shutil
+    if not scene.filter:
+        return ""
+    if scene.filter.startswith("lut:"):
+        rel = scene.filter[4:].strip()
+        src = Path(rel) if Path(rel).is_absolute() else PROJECT_ROOT / rel
+        if not src.exists():
+            raise FileNotFoundError(f"LUT 文件不存在: {rel}（scene.filter={scene.filter!r}）")
+        if not has_ffmpeg_filter("lut3d"):
+            raise RuntimeError("当前 FFmpeg 构建不支持 lut3d 滤镜，无法应用 LUT（预置滤镜不受影响）")
+        dest = workdir / f"lut_{scene.id:02d}.cube"
+        shutil.copy(src, dest)
+        return f"lut3d={dest.name}"
+    return FILTER_PRESETS[scene.filter]["ffmpeg"]
+
+
 def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path,
                  fade_in: bool = True, fade_out: bool = True) -> Path:
     duration = scene.audio_duration or scene.duration_hint
@@ -861,6 +883,9 @@ def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path,
         vf_parts.append(f"fade=t=in:st=0:d={fade:.2f}")
     if fade_out:
         vf_parts.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
+    fc = _filter_chain(scene, workdir)
+    if fc:
+        vf_parts.append(fc)
     args += ["-t", f"{duration:.3f}"]
     if vf_parts:
         args += ["-vf", ",".join(vf_parts)]
@@ -895,6 +920,9 @@ def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
         vf_parts.append(f"fade=t=in:st=0:d={fade:.2f}")
     if fade_out:
         vf_parts.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
+    fc = _filter_chain(scene, workdir)
+    if fc:
+        vf_parts.append(fc)
     args += ["-map", "0:v:0", "-map", "1:a:0",
              "-t", f"{duration:.3f}",
              "-vf", ",".join(vf_parts),
