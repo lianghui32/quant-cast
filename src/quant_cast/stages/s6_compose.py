@@ -934,11 +934,12 @@ def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path,
 
 
 def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
-                        fade_in: bool = True, fade_out: bool = True) -> Path:
-    """数字人镜头：以生成的数字人视频为画面，叠加 TTS 旁白音频。"""
+                        fade_in: bool = True, fade_out: bool = True,
+                        src_attr: str = "avatar_video_path") -> Path:
+    """视频素材镜头（数字人 / 图生视频）：以生成视频为画面，叠加 TTS 旁白音频。"""
     import shutil
     duration = scene.audio_duration or scene.duration_hint
-    src = Path(scene.visual.avatar_video_path)
+    src = Path(getattr(scene.visual, src_attr))
     local_av = workdir / f"av_{scene.id:02d}{src.suffix}"
     shutil.copy(src, local_av)
     out = workdir / f"scene_{scene.id:02d}.mp4"
@@ -1257,6 +1258,14 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     total = len(storyboard.scenes)
     for si, scene in enumerate(storyboard.scenes, 1):
         idx = si - 1
+        if (scene.visual.video_path
+                and Path(scene.visual.video_path).exists()):
+            # 图生视频镜头：以 i2v 素材为画面（scale/pad + 接缝淡变 + 滤镜），叠加旁白
+            scene_videos.append(_avatar_scene_video(
+                ctx, scene, workdir, src_attr="video_path",
+                fade_in=fade_in_flags[idx], fade_out=fade_out_flags[idx]))
+            scene.video_path = str(workdir / scene_videos[-1].name)
+            continue
         if (scene.type == SceneType.AVATAR_TALKING
                 and scene.visual.avatar_video_path
                 and Path(scene.visual.avatar_video_path).exists()):

@@ -1,0 +1,86 @@
+{
+  "_comment": "ComfyUI wan 图生视频工作流模板（API 格式）。节点 id 与 class_name 需按本机 ComfyUI 安装的节点包微调；占位符由 quant-cast 注入：QUANTCAST_FILENAME / QUANTCAST_PROMPT / QUANTCAST_WIDTH / QUANTCAST_HEIGHT / QUANTCAST_LENGTH。",
+  "1": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "QUANTCAST_PROMPT",
+      "clip": ["2", 0]
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "wan_umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "wan"
+    }
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "画质粗糙，模糊，抖动，水印",
+      "clip": ["2", 0]
+    }
+  },
+  "4": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "QUANTCAST_FILENAME"
+    }
+  },
+  "5": {
+    "class_type": "WanImageToVideo",
+    "inputs": {
+      "positive": ["1", 0],
+      "negative": ["3", 0],
+      "vae": ["8", 1],
+      "image": ["4", 0],
+      "width": "QUANTCAST_WIDTH",
+      "height": "QUANTCAST_HEIGHT",
+      "length": "QUANTCAST_LENGTH",
+      "batch_size": 1
+    }
+  },
+  "6": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 42,
+      "steps": 25,
+      "cfg": 7.0,
+      "sampler_name": "euler",
+      "scheduler": "karras",
+      "denoise": 1,
+      "model": ["7", 0],
+      "positive": ["5", 0],
+      "negative": ["3", 0],
+      "latent_image": ["5", 2]
+    }
+  },
+  "7": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+      "weight_dtype": "fp8_e4m3fn"
+    }
+  },
+  "8": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "wan_2.1_vae.safetensors"
+    }
+  },
+  "9": {
+    "class_type": "SaveAnimatedWEBP",
+    "inputs": {
+      "images": ["10", 0],
+      "fps": 30,
+      "lossless": false
+    }
+  },
+  "10": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["6", 0],
+      "vae": ["8", 0]
+    }
+  }
+}

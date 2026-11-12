@@ -63,6 +63,22 @@ def run(ctx: Context) -> None:
             except Exception as exc:  # noqa: BLE001 - 非 strict 下降级，不阻断
                 reject_fallback(cfg, "image", exc)
                 ctx.logger.warning("配图生成失败（镜头 %d）: %s", scene.id, exc)
+
+            # —— 图生视频（可选）：provider=off 时跳过；失败保留静态配图 ——
+            i2v_cfg = cfg.get("image2video", {}) or {}
+            if i2v_cfg.get("provider", "off") != "off":
+                try:
+                    from ..providers.image2video import create_image2video
+                    vout = assets_dir / f"i2v_{scene.id:02d}.mp4"
+                    create_image2video(i2v_cfg, width, height).generate(
+                        Path(scene.visual.image_path),
+                        scene.visual.prompt or scene.narration,
+                        vout, duration=float(i2v_cfg.get("duration", 2.0)))
+                    scene.visual.video_path = str(vout)
+                    ctx.logger.info("图生视频镜头 %d: %s", scene.id, vout)
+                except Exception as exc:  # noqa: BLE001 - 失败保留静态配图，不阻断
+                    reject_fallback(cfg, "image2video", exc)
+                    ctx.logger.warning("图生视频失败（镜头 %d）: %s", scene.id, exc)
         elif scene.type == SceneType.AVATAR_TALKING:
             out = assets_dir / f"avatar_{scene.id:02d}.mp4"
             try:

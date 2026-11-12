@@ -105,6 +105,7 @@ class SceneVisual(BaseModel):
     # —— AI 素材生成字段 ——
     prompt: str = ""              # illustration 的文生图提示词
     avatar_video_path: str = ""   # avatar_talking 生成的数字人视频
+    video_path: str = ""          # 图生视频镜头（s3 可选生成；存在时优先于静态配图）
     # —— 人设故事（creator_story）字段 ——
     messages: list[dict] = Field(default_factory=list)  # 聊天框: [{speaker, text, side: left|right}]
     alert_title: str = ""         # 弹窗标题，如「卖出信号」

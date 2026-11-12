@@ -488,7 +488,13 @@ function IllustrationCard({scene, theme}: {scene: Scene; theme: Theme}) {
   return (
     <Center>
       <Fade>
-        {v.image_path ? (
+        {v.video_path ? (
+          <OffthreadVideo
+            src={staticFile(v.video_path)}
+            muted
+            style={{maxWidth: 900, maxHeight: 1200, objectFit: 'contain'}}
+          />
+        ) : v.image_path ? (
           <Img
             src={staticFile(v.image_path)}
             style={{maxWidth: 900, maxHeight: 1200, objectFit: 'contain'}}

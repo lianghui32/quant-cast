@@ -13,6 +13,7 @@ export interface SceneVisual {
   image_path?: string;
   prompt?: string;
   avatar_video_path?: string;
+  video_path?: string; // 图生视频镜头（存在时 illustration 优先用视频）
   stats?: {value?: string; label?: string}[];
   overlay?: {
     type?: 'image' | 'lottie';
