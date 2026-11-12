@@ -198,6 +198,19 @@ def inspect_capabilities(config: AppConfig) -> list[CapabilityStatus]:
             "Pillow 卡片 + FFmpeg 合成，无需额外依赖",
         ))
 
+    # —— ASR 字幕校准 —— #
+    tts_sec = raw.get("tts", {}) or {}
+    if tts_sec.get("asr_calibration"):
+        has_fw = importlib.util.find_spec("faster_whisper") is not None
+        out.append(CapabilityStatus(
+            "asr", "ASR 字幕校准", "faster-whisper",
+            "real" if has_fw else "unavailable", not has_fw,
+            ("faster-whisper 已安装；首次运行将下载语音模型（base ≈145MB），缓存后离线"
+             if has_fw
+             else "tts.asr_calibration 已开启但未安装 faster-whisper，字幕使用 TTS 原生时间戳"),
+            "" if has_fw else "uv sync --extra asr 安装 faster-whisper",
+        ))
+
     # —— 剪映草稿导出 —— #
     # 仅在 publish.draft 显式开启时进入检查范围（可选附加产物，默认关闭不影响 strict）。
     if (raw.get("publish", {}) or {}).get("draft"):

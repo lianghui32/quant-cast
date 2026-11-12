@@ -12,6 +12,7 @@ from pathlib import Path
 from ..core.media import ffprobe_duration
 from ..core.pipeline import Context
 from ..core.schemas import Scene, Storyboard
+from ..providers.asr import create_asr
 from ..providers.tts import create_tts
 from ..providers.tts.base import SubtitleCue
 
@@ -42,6 +43,42 @@ def _merge_cues(cues: list[SubtitleCue], max_chars: int) -> list[SubtitleCue]:
     if buf_text.strip():
         merged.append(SubtitleCue(start=buf_start, end=buf_end, text=buf_text.strip()))
     return merged
+
+
+def _calibrate_cues(cues: list[SubtitleCue], asr_cues: list[SubtitleCue],
+                    threshold: float) -> tuple[list[SubtitleCue], float]:
+    """用 ASR 词级时间戳校准 TTS 词级 cue：首词对齐估计整段漂移，超阈值才平移。
+
+    对齐策略：把两侧词文本归一（去空白）后，找 TTS 第一个能命中 ASR 词表的词，
+    漂移 = 该词 ASR 时刻 - TTS 时刻；对不上时尝试首词前缀匹配（分词差异兜底）。
+    返回（校准后 cues, 实际应用的漂移秒；0 = 未平移）。
+    """
+    import re
+
+    def norm(t: str) -> str:
+        return re.sub(r"\s+", "", t)
+
+    if not cues or not asr_cues:
+        return cues, 0.0
+    asr_start = {norm(c.text): c.start for c in asr_cues if norm(c.text)}
+    delta = None
+    for c in cues:
+        key = norm(c.text)
+        if key and key in asr_start:
+            delta = asr_start[key] - c.start
+            break
+    if delta is None:
+        head = norm(cues[0].text)[:2]
+        if head:
+            for c in asr_cues:
+                if norm(c.text).startswith(head):
+                    delta = c.start - cues[0].start
+                    break
+    if delta is None or abs(delta) < threshold:
+        return cues, 0.0
+    shifted = [SubtitleCue(start=max(0.0, c.start + delta),
+                           end=max(0.0, c.end + delta), text=c.text) for c in cues]
+    return shifted, delta
 
 
 def _dialogue_lines(scene: Scene) -> list[tuple[str, str]]:
@@ -102,6 +139,15 @@ def run(ctx: Context) -> None:
         ctx.artifact("storyboard.json").read_text(encoding="utf-8"))
     tts = create_tts(ctx.config["tts"])
     max_chars = ctx.config["subtitle"].get("max_chars_per_line", 14)
+    # ASR 字幕校准（可选）：faster-whisper 对每段配音做词级对齐，漂移超阈值才平移
+    tts_cfg = ctx.config.get("tts", {}) or {}
+    calibrator = None
+    if tts_cfg.get("asr_calibration"):
+        try:
+            calibrator = create_asr(tts_cfg)
+        except Exception as exc:  # noqa: BLE001 - 未安装/模型不可用 → 使用 TTS 原生时间戳
+            ctx.logger.warning("ASR 校准不可用（%s），使用 TTS 原生时间戳", exc)
+    drift_threshold = float(tts_cfg.get("asr_drift_threshold", 0.2))
     # 多角色配音：scene.voice_id → profile.voices 映射（narrator 为默认音色）
     voices = ctx.config.profile.get("voices", {})
     # 对话分音：speaker 显示名 → voices 音色键；仅 narration 为空的纯对话镜头启用
@@ -138,7 +184,16 @@ def run(ctx: Context) -> None:
             result = tts.synthesize(scene.narration, out_path, voice=voice)
             scene.audio_path = result.audio_path
             scene.audio_duration = result.duration
-            for cue in _merge_cues(result.cues, max_chars):
+            cues = result.cues
+            if calibrator is not None:
+                try:
+                    asr_cues = calibrator.transcribe(Path(result.audio_path))
+                    cues, drift = _calibrate_cues(cues, asr_cues, drift_threshold)
+                    if drift:
+                        ctx.logger.info("镜头 %d ASR 校准平移 %.3fs", scene.id, drift)
+                except Exception as exc:  # noqa: BLE001 - 校准失败不影响成片
+                    ctx.logger.warning("ASR 校准跳过（镜头 %d）: %s", scene.id, exc)
+            for cue in _merge_cues(cues, max_chars):
                 all_cues.append(SubtitleCue(start=cue.start + cursor,
                                             end=cue.end + cursor, text=cue.text))
         scene.start = cursor
