@@ -154,3 +154,23 @@ def test_signal_is_json_roundtrippable():
     restored = ContextSignal.model_validate_json(sig.model_dump_json())
     assert restored.rules == sig.rules
     assert restored.constraints == sig.constraints
+
+
+def test_script_tone_rule_and_hedge_warning():
+    """语气规则：s2/s7 生成规则（含糊词约束）；QC 对口播含糊词出 should 提醒。"""
+    from quant_cast.core.signal_rules import validate_rules
+
+    raw = _cfg()
+    raw.raw["script"] = {"tone": "抖音口播风格：短句直给，结论前置。",
+                         "banned_hedges": ["可能", "我觉得"]}
+    sig = build_signal(raw, "t", "s2_storyboard")
+    rule = next(r for r in sig.rules if r.id == "script.tone")
+    assert rule.severity == "should"
+    assert sig.constraints["banned_hedges"] == ["可能", "我觉得"]
+
+    warn = validate_rules(sig, {"tone_hedges": ["可能"], "narration_chars": 10})
+    assert any("script.tone" in w for w in warn["warnings"])
+
+    # 其他阶段不注入（语气只对脚本/分镜生成有意义）
+    sig_other = build_signal(raw, "t", "s6_compose")
+    assert not any(r.id == "script.tone" for r in sig_other.rules)

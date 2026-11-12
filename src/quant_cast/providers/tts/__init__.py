@@ -5,4 +5,5 @@ __all__ = ["TTSProvider", "SynthesisResult", "SubtitleCue", "EdgeTTS", "create_t
 
 
 def create_tts(cfg: dict) -> TTSProvider:
-    return EdgeTTS(voice=cfg.get("voice", "zh-CN-YunxiNeural"), rate=cfg.get("rate", "+0%"))
+    return EdgeTTS(voice=cfg.get("voice", "zh-CN-YunxiNeural"), rate=cfg.get("rate", "+0%"),
+                   volume=cfg.get("volume", "+0%"), pitch=cfg.get("pitch", "+0Hz"))

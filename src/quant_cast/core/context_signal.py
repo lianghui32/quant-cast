@@ -203,6 +203,18 @@ def build_signal(config: AppConfig, task_id: str, stage: str,
             id="capability.degraded", severity="info", source="capability",
             text="以下能力降级或不可用，产出可能含占位内容：" + "、".join(sorted(set(unavailable)))))
 
+    # 口播语气：仅 s2（生成引导）与 s7（QC 校验）两阶段生成规则
+    script_tone = (script.get("tone")
+                   or (raw.get("script", {}) or {}).get("tone"))
+    banned_hedges = list((raw.get("script", {}) or {}).get("banned_hedges") or [])
+    if script_tone and stage in ("s2_storyboard", "s7_qc"):
+        constraints["script_tone"] = script_tone
+        constraints["banned_hedges"] = banned_hedges
+        rules.append(ContextRule(
+            id="script.tone", severity="should", source="runtime",
+            text=f"语气要求：{script_tone}"
+                 + (f" 含糊词（{'、'.join(banned_hedges)}）出现将触发提醒" if banned_hedges else "")))
+
     role, guidance = STAGE_GUIDANCE.get(stage, ("unknown", "按流水线契约执行当前阶段。"))
     index = STAGE_ORDER.index(stage) if stage in STAGE_ORDER else -1
     next_stage = STAGE_ORDER[index + 1] if 0 <= index < len(STAGE_ORDER) - 1 else None

@@ -63,6 +63,10 @@ def validate_rules(signal: ContextSignal, facts: dict[str, Any]) -> dict[str, An
             duration = facts.get("duration")
             if limit and duration and duration > int(limit) + 30:
                 target.append(f"{rid}: 成片 {duration:.1f}s 超出上限 {limit}s")
+        elif rid == "script.tone":
+            hedges = [w for w in (facts.get("tone_hedges") or []) if w]
+            if hedges:
+                target.append(f"{rid}: 口播出现含糊词 {hedges}（自信短句风格建议删改）")
         elif rid == "video.effect_remotion_only":
             effects = [e for e in (facts.get("scene_effects") or [])
                        if e not in ("none", "", None)]

@@ -44,9 +44,12 @@ def parse_srt(content: str) -> list[SubtitleCue]:
 class EdgeTTS(TTSProvider):
     name = "edge_tts"
 
-    def __init__(self, voice: str = "zh-CN-YunxiNeural", rate: str = "+0%"):
+    def __init__(self, voice: str = "zh-CN-YunxiNeural", rate: str = "+0%",
+                 volume: str = "+0%", pitch: str = "+0Hz"):
         self.voice = voice
         self.rate = rate
+        self.volume = volume
+        self.pitch = pitch
 
     def synthesize(self, text: str, out_path: Path, voice: str | None = None) -> SynthesisResult:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,6 +60,7 @@ class EdgeTTS(TTSProvider):
     async def _run(self, text: str, out_path: Path, voice: str) -> list[SubtitleCue]:
         # 显式请求 WordBoundary（edge-tts 7.x 默认 SentenceBoundary，SubMaker 会收空）
         communicate = edge_tts.Communicate(text, voice, rate=self.rate,
+                                           volume=self.volume, pitch=self.pitch,
                                            boundary="WordBoundary")
         cues: list[SubtitleCue] = []
         with open(out_path, "wb") as f:

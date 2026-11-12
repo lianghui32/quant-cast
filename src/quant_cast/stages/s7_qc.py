@@ -179,6 +179,7 @@ def run(ctx: Context) -> None:
 
     # —— 内容检查：同时组装 Context Signal 校验所需事实，避免两套逻辑 ——
     full_text = "".join(s.narration for s in storyboard.scenes)
+    banned_hedges = ((cfg.raw.get("script", {}) or {}).get("banned_hedges") or [])
     hits = list(dict.fromkeys(
         _find_sensitive_hits(full_text, cfg["qc"].get("sensitive_words", []))))
     check("sensitive_words", not hits, f"命中: {hits}" if hits else "无违规词")
@@ -238,6 +239,7 @@ def run(ctx: Context) -> None:
             "scene_types": [s.type.value for s in storyboard.scenes],
             "scene_effects": [s.effect for s in storyboard.scenes],
             "renderer": str(cfg["video"].get("renderer", "ffmpeg_card")),
+            "tone_hedges": [w for w in banned_hedges if w in full_text],
             "corner_badge": bool(cfg.profile.get("corner_badge")),
         }
         result = validate_rules(signal, facts)

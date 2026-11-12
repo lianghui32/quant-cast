@@ -118,3 +118,32 @@ def test_mock_providers_generate(tmpdir):
     assert img.exists() and img.stat().st_size > 0
     av = create_avatar({"provider": "mock"}).generate("测试口播", tmpdir / "m.mp4")
     assert av.exists() and av.stat().st_size > 0
+
+
+def test_edge_tts_passes_volume_pitch(monkeypatch):
+    """EdgeTTS 把 volume/pitch 透传给 Communicate（配音"自信感"参数不丢失）。"""
+    import asyncio
+
+    from quant_cast.providers.tts.edge_tts import EdgeTTS
+
+    captured = {}
+
+    class FakeCommunicate:
+        def __init__(self, text, voice, **kwargs):
+            captured.update(kwargs)
+            captured["voice"] = voice
+
+        async def stream(self):
+            yield {"type": "audio", "data": b"fake"}
+            yield {"type": "WordBoundary", "offset": 0, "duration": 1_000_000}
+
+    import quant_cast.providers.tts.edge_tts as et
+    monkeypatch.setattr(et.edge_tts, "Communicate", FakeCommunicate)
+    monkeypatch.setattr(et, "ffprobe_duration", lambda p: 1.0)
+
+    provider = EdgeTTS(rate="+12%", volume="+8%", pitch="+2Hz")
+    out = Path(tempfile.mkdtemp()) / "v.mp3"
+    provider.synthesize("测试", out)
+    assert captured["rate"] == "+12%"
+    assert captured["volume"] == "+8%"
+    assert captured["pitch"] == "+2Hz"
