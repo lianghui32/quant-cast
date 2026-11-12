@@ -1328,13 +1328,14 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
 
 
 def _stage_remotion_assets(ctx: Context, storyboard: Storyboard, remotion_dir: Path) -> int:
-    """把 storyboard 引用的本地素材（配图/数字人视频）复制到 remotion/public/assets，
-    并把对应路径改写为 staticFile 可用的相对路径。返回搬运的素材数量。"""
+    """把 storyboard 引用的本地素材（配图/数字人/i2v 视频/贴纸/Lottie）复制到
+    remotion/public/assets，并把对应路径改写为 staticFile 可用的相对路径。
+    返回搬运的素材数量。"""
     import shutil
     assets_dir = remotion_dir / "public" / "assets"
     staged = 0
     for scene in storyboard.scenes:
-        for field in ("image_path", "avatar_video_path"):
+        for field in ("image_path", "avatar_video_path", "video_path"):
             src = getattr(scene.visual, field, "")
             if not src:
                 continue
@@ -1346,6 +1347,20 @@ def _stage_remotion_assets(ctx: Context, storyboard: Storyboard, remotion_dir: P
             dest = assets_dir / f"scene_{scene.id:02d}_{p.name}"
             shutil.copy(p, dest)
             setattr(scene.visual, field, f"assets/{dest.name}")
+            staged += 1
+        # 贴纸 / Lottie 叠加素材（相对项目根解析）
+        overlay = scene.visual.overlay
+        if overlay and overlay.path:
+            src = Path(overlay.path)
+            if not src.is_absolute():
+                src = PROJECT_ROOT / src
+            if not src.exists():
+                scene.visual.overlay = None
+                continue
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            dest = assets_dir / f"scene_{scene.id:02d}_{src.name}"
+            shutil.copy(src, dest)
+            overlay.path = f"assets/{dest.name}"
             staged += 1
     if staged:
         ctx.logger.info("Remotion 素材就绪：%d 个 → remotion/public/assets", staged)
