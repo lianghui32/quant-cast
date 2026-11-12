@@ -61,12 +61,14 @@ def run(ctx: Context) -> None:
                 scene.visual.image_path = str(out)
                 ctx.logger.info("配图生成完成: 镜头 %d", scene.id)
             except Exception as exc:  # noqa: BLE001 - 非 strict 下降级，不阻断
+                # strict 重抛前先落盘：已付费生成的其他镜头产物不能随异常丢失
+                ctx.save_json_artifact("storyboard.json", storyboard)
                 reject_fallback(cfg, "image", exc)
                 ctx.logger.warning("配图生成失败（镜头 %d）: %s", scene.id, exc)
 
-            # —— 图生视频（可选）：provider=off 时跳过；失败保留静态配图 ——
+            # —— 图生视频（可选）：provider=off 时跳过；配图失败则无源可转 ——
             i2v_cfg = cfg.get("image2video", {}) or {}
-            if i2v_cfg.get("provider", "off") != "off":
+            if i2v_cfg.get("provider", "off") != "off" and scene.visual.image_path:
                 try:
                     from ..providers.image2video import create_image2video
                     vout = assets_dir / f"i2v_{scene.id:02d}.mp4"
@@ -77,6 +79,8 @@ def run(ctx: Context) -> None:
                     scene.visual.video_path = str(vout)
                     ctx.logger.info("图生视频镜头 %d: %s", scene.id, vout)
                 except Exception as exc:  # noqa: BLE001 - 失败保留静态配图，不阻断
+                    # strict 重抛前先落盘（protect 已有产物）
+                    ctx.save_json_artifact("storyboard.json", storyboard)
                     reject_fallback(cfg, "image2video", exc)
                     ctx.logger.warning("图生视频失败（镜头 %d）: %s", scene.id, exc)
         elif scene.type == SceneType.AVATAR_TALKING:
@@ -90,6 +94,7 @@ def run(ctx: Context) -> None:
                 scene.visual.avatar_video_path = str(out)
                 ctx.logger.info("数字人视频生成完成: 镜头 %d", scene.id)
             except Exception as exc:  # noqa: BLE001
+                ctx.save_json_artifact("storyboard.json", storyboard)
                 reject_fallback(cfg, "avatar", exc)
                 ctx.logger.warning("数字人生成失败（镜头 %d）: %s", scene.id, exc)
 

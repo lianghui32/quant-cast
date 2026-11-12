@@ -1003,6 +1003,10 @@ def preview_card(task_id: str, req: PreviewCardRequest) -> dict:
         renderer.render(scene, out_path,
                         progress=(storyboard.scenes.index(scene) + 1,
                                   len(storyboard.scenes)))
+        # 预览近似：把场景滤镜用 Pillow 等价实现叠到单卡上（LUT 无等价，跳过；
+        # 成片仍走 FFmpeg 滤镜，观感可能有细微差别）
+        from ..stages.s6_compose import apply_filter_to_png
+        apply_filter_to_png(out_path, scene.filter)
     except Exception as exc:  # noqa: BLE001 - 常见为缺中文字体，给出友好报错
         raise HTTPException(400, f"单卡渲染失败: {exc}")
     return {"scene_id": req.scene_id, "url": f"/runs/{task_id}/file?name=preview/{out_path.name}"}

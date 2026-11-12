@@ -872,11 +872,46 @@ def _fade_flags(scenes: list[Scene]) -> tuple[list[bool], list[bool]]:
     return fade_in, fade_out
 
 
-def _filter_chain(scene: Scene, workdir: Path) -> str:
+def apply_filter_to_png(card_path: Path, filter: str) -> None:
+    """单卡预览的滤镜近似（Pillow 实现，与 FILTER_PRESETS 的观感对应）。
+
+    LUT 无 Pillow 等价实现，跳过；仅供 preview-card 使用，成片仍走 FFmpeg 滤镜。
+    """
+    from PIL import Image, ImageEnhance, ImageOps
+
+    if not filter or filter.startswith("lut:"):
+        return
+    img = Image.open(card_path).convert("RGB")
+    if filter == "grayscale":
+        img = ImageOps.grayscale(img).convert("RGB")
+    elif filter == "sepia":
+        img = ImageOps.colorize(ImageOps.grayscale(img),
+                                black=(30, 20, 5), white=(255, 240, 200),
+                                mid=(205, 170, 120))
+    elif filter == "invert":
+        img = ImageOps.invert(img)
+    elif filter == "warm":
+        r, g, b = img.split()
+        r = r.point(lambda x: min(255, int(x * 1.1 + 8)))
+        b = b.point(lambda x: int(x * 0.92))
+        img = Image.merge("RGB", (r, g, b))
+    elif filter == "cool":
+        r, g, b = img.split()
+        r = r.point(lambda x: int(x * 0.92))
+        b = b.point(lambda x: min(255, int(x * 1.1 + 8)))
+        img = Image.merge("RGB", (r, g, b))
+    elif filter == "fade":
+        img = ImageEnhance.Color(img).enhance(0.65)
+        img = ImageEnhance.Contrast(img).enhance(0.9)
+    img.save(card_path)
+
+
+def _filter_chain(scene: Scene, workdir: Path, logger=None) -> str:
     """场景滤镜表达式（预置名或 LUT），空串 = 无滤镜。
 
     LUT 文件复制进 workdir 再以纯文件名引用，规避 filter_complex 里的路径转义；
-    lut3d 可用性按当前 FFmpeg 构建探测，缺失时给出可操作的报错。
+    lut3d 可用性按当前 FFmpeg 构建探测——不支持时 warn+跳过（与 BGM/SFX 的
+    fail-soft 口径一致），LUT 文件缺失则抛错（编辑器写入时已校验，属于用户错误）。
     """
     import shutil
     if not scene.filter:
@@ -887,7 +922,10 @@ def _filter_chain(scene: Scene, workdir: Path) -> str:
         if not src.exists():
             raise FileNotFoundError(f"LUT 文件不存在: {rel}（scene.filter={scene.filter!r}）")
         if not has_ffmpeg_filter("lut3d"):
-            raise RuntimeError("当前 FFmpeg 构建不支持 lut3d 滤镜，无法应用 LUT（预置滤镜不受影响）")
+            if logger:
+                logger.warning("当前 FFmpeg 构建不支持 lut3d，镜头 %d 的 LUT 滤镜已跳过",
+                               scene.id)
+            return ""
         dest = workdir / f"lut_{scene.id:02d}.cube"
         shutil.copy(src, dest)
         return f"lut3d={dest.name}"
@@ -921,7 +959,7 @@ def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path,
         vf_parts.append(f"fade=t=in:st=0:d={fade:.2f}")
     if fade_out:
         vf_parts.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
-    fc = _filter_chain(scene, workdir)
+    fc = _filter_chain(scene, workdir, logger=ctx.logger)
     if fc:
         vf_parts.append(fc)
     args += ["-t", f"{duration:.3f}"]
@@ -960,7 +998,7 @@ def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
         vf_parts.append(f"fade=t=in:st=0:d={fade:.2f}")
     if fade_out:
         vf_parts.append(f"fade=t=out:st={fade_out_start:.3f}:d={fade:.2f}")
-    fc = _filter_chain(scene, workdir)
+    fc = _filter_chain(scene, workdir, logger=ctx.logger)
     if fc:
         vf_parts.append(fc)
     args += ["-map", "0:v:0", "-map", "1:a:0",
@@ -1328,15 +1366,18 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     return final
 
 
-def _stage_remotion_assets(ctx: Context, storyboard: Storyboard, remotion_dir: Path) -> int:
+def _stage_remotion_assets(ctx: Context, storyboard: Storyboard,
+                           remotion_dir: Path) -> int:
     """把 storyboard 引用的本地素材（配图/数字人/i2v 视频/贴纸/Lottie）复制到
-    remotion/public/assets，并把对应路径改写为 staticFile 可用的相对路径。
-    返回搬运的素材数量。"""
+    remotion/public/assets_<task_id>/（按任务隔离：并发渲染互不覆盖），
+    并把对应路径改写为 staticFile 可用的相对路径。返回搬运的素材数量。"""
     import shutil
-    assets_dir = remotion_dir / "public" / "assets"
+    task_id = ctx.state.task_id
+    assets_dir = remotion_dir / "public" / f"assets_{task_id}"
     staged = 0
     for scene in storyboard.scenes:
-        for field in ("image_path", "avatar_video_path", "video_path"):
+        for field, prefix in (("image_path", "img"), ("avatar_video_path", "vid"),
+                              ("video_path", "i2v")):
             src = getattr(scene.visual, field, "")
             if not src:
                 continue
@@ -1345,9 +1386,9 @@ def _stage_remotion_assets(ctx: Context, storyboard: Storyboard, remotion_dir: P
                 setattr(scene.visual, field, "")
                 continue
             assets_dir.mkdir(parents=True, exist_ok=True)
-            dest = assets_dir / f"scene_{scene.id:02d}_{p.name}"
+            dest = assets_dir / f"{prefix}_{scene.id:02d}_{p.name}"
             shutil.copy(p, dest)
-            setattr(scene.visual, field, f"assets/{dest.name}")
+            setattr(scene.visual, field, f"assets_{task_id}/{dest.name}")
             staged += 1
         # 贴纸 / Lottie 叠加素材（相对项目根解析）
         overlay = scene.visual.overlay
@@ -1359,12 +1400,13 @@ def _stage_remotion_assets(ctx: Context, storyboard: Storyboard, remotion_dir: P
                 scene.visual.overlay = None
                 continue
             assets_dir.mkdir(parents=True, exist_ok=True)
-            dest = assets_dir / f"scene_{scene.id:02d}_{src.name}"
+            dest = assets_dir / f"ovl_{scene.id:02d}_{src.name}"
             shutil.copy(src, dest)
-            overlay.path = f"assets/{dest.name}"
+            overlay.path = f"assets_{task_id}/{dest.name}"
             staged += 1
     if staged:
-        ctx.logger.info("Remotion 素材就绪：%d 个 → remotion/public/assets", staged)
+        ctx.logger.info("Remotion 素材就绪：%d 个 → remotion/public/assets_%s",
+                        staged, task_id)
     return staged
 
 
@@ -1387,7 +1429,8 @@ def _run_remotion(ctx: Context, storyboard: Storyboard, workdir: Path) -> Path:
         "height": video_cfg.get("height", 1920),
         "fps": video_cfg.get("fps", 30),
     })
-    props_file = remotion_dir / "storyboard.json"
+    # props/资产按任务命名：并发渲染互不覆盖
+    props_file = remotion_dir / f"storyboard_{ctx.state.task_id}.json"
     props_file.write_text(remotion_sb.model_dump_json(indent=2), encoding="utf-8")
     silent = workdir / "remotion_silent.mp4"
     npx = shutil.which("npx") or "npx"

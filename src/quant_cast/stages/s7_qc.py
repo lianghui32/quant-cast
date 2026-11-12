@@ -78,6 +78,12 @@ def _scene_text(storyboard: Storyboard) -> str:
                       v.quote, v.quote_sub, v.alert_title, v.alert_body])
         parts.extend(v.points)
         parts.extend(str(st.get("value", "")) for st in v.stats)
+        # 对话/分屏文本（creator_story/novel）：敏感词与数字保真同样要覆盖
+        parts.extend(str(m.get("text", "")) for m in v.messages)
+        parts.extend(str(x) for x in (v.left.get("lines") or []))
+        parts.extend(str(x) for x in (v.right.get("lines") or []))
+        parts.extend(str(v.left.get("label", "")))
+        parts.extend(str(v.right.get("label", "")))
     return "".join(parts)
 
 
