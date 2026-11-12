@@ -922,7 +922,17 @@ def patch_storyboard(task_id: str, req: StoryboardEditRequest) -> dict:
                 raise HTTPException(400, f"未知滤镜 {f!r}（可用见 core/schemas.FILTER_PRESETS）")
         if "overlay" in (req.fields.get("visual") or {}):
             ov = req.fields["visual"]["overlay"]
-            opath = str(ov.get("path") or "") if isinstance(ov, dict) else ""
+            if not isinstance(ov, dict):
+                raise HTTPException(400, "overlay 必须是对象（dict）")
+            opath = str(ov.get("path") or "")
+            otype = str(ov.get("type") or "image")
+            if otype == "image" and not opath.lower().endswith(
+                    (".png", ".jpg", ".jpeg", ".webp")):
+                raise HTTPException(400, "overlay type=image 需要 PNG/JPG/WEBP 贴纸"
+                                         f"（当前 {opath or '空路径'}）；Lottie 动效请用 type=lottie")
+            if otype == "lottie" and not opath.lower().endswith(".json"):
+                raise HTTPException(400, "overlay type=lottie 需要 .json 素材"
+                                         f"（当前 {opath or '空路径'}）")
             if opath:
                 _resolve_project_path(opath)     # 防任意本地文件读取
         # 值级 diff：只有真正变化的键才计入 changed——SPA 全量回传时，
