@@ -37,7 +37,10 @@ def _fmt_srt_time(sec: float) -> str:
 
 
 def _cut_points(durations: list[float], cross: float) -> list[float]:
-    """xfade 各接点在成片（收缩后）时间轴上的位置，与 s6 _srt_cut_points 同口径。"""
+    """xfade 各接点在成片（收缩后）时间轴上的位置，与 s6 _srt_cut_points 同口径。
+
+    注：build_draft 不再使用（草稿字幕直接透传 s5 的未收缩轴 final.srt）；
+    保留作为「未收缩轴↔收缩轴」互逆契约的参考实现与回归锚点。"""
     cuts: list[float] = []
     off = 0.0
     for i in range(1, len(durations)):
@@ -96,7 +99,6 @@ def build_draft(storyboard: Storyboard, task_dir: Path, out_dir: Path,
     w = int(video_cfg.get("width", 1080))
     h = int(video_cfg.get("height", 1920))
     fps = int(video_cfg.get("fps", 30))
-    cross = float(video_cfg.get("xfade_duration", 0.4))
     n = len(storyboard.scenes)
     # 每镜跨度以「素材实际时长」为准（视频/音频取交集）：ffmpeg -t 编码的容器时长
     # 与 storyboard 回填值常有毫秒级出入，而 pyJianYingDraft 严格校验
@@ -129,10 +131,6 @@ def build_draft(storyboard: Storyboard, task_dir: Path, out_dir: Path,
         spans.append(max(0.2, d))
     durations = spans                      # 草稿时间轴的唯一事实
     total = sum(durations)
-    # 与 s6 同款守卫：满足时成片时间轴是收缩轴，字幕需反向还原
-    shrunk = n > 1 and cross > 0 and min(durations) > cross * 2
-    cuts = _cut_points(durations, cross) if shrunk else []
-
     def us(sec: float) -> int:
         return int(round(sec * SEC))
 
@@ -180,11 +178,12 @@ def build_draft(storyboard: Storyboard, task_dir: Path, out_dir: Path,
                                         volume=volume), track="BGM")
             t += seg_len
 
-    # 字幕轨：final.srt 反向还原到未收缩时间轴后导入（样式贴近剪映默认导入）
+    # 字幕轨：final.srt 是 s5 产物（未收缩累加轴），与草稿的 butt-joint 时间轴天然
+    # 一致，直接导入即可。切勿用 compose/final.srt（s6 的收缩轴版本）再做反向还原——
+    # 那会把每个接点后的字幕整体推晚 k*cross 秒（双重还原 bug）。
     srt = task_dir / "final.srt"
     if srt.exists():
-        unshrunk = _unshrink_srt(srt.read_text(encoding="utf-8"), cuts, cross) \
-            if shrunk else srt.read_text(encoding="utf-8")
+        unshrunk = srt.read_text(encoding="utf-8")
         import os
         fd, tmp_srt_name = tempfile.mkstemp(suffix=".srt", prefix="qc_draft_")
         os.close(fd)                        # Windows 下必须先关 fd 才能 unlink
@@ -230,7 +229,7 @@ def build_draft(storyboard: Storyboard, task_dir: Path, out_dir: Path,
 
     return {"dir": str(draft_dir), "content": str(draft_dir / "draft_content.json"),
             "mode": mode, "segments": seg_count, "voice_segments": voice_segments,
-            "duration_sec": round(total, 2), "subtitle_unshrunk": bool(shrunk)}
+            "duration_sec": round(total, 2)}
 
 
 def _write_content(draft_dir: Path, content_text: str) -> None:

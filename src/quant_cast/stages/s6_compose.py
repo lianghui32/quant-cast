@@ -944,7 +944,8 @@ def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
     shutil.copy(src, local_av)
     out = workdir / f"scene_{scene.id:02d}.mp4"
 
-    args = ["-i", local_av.name]
+    # i2v 素材时长固定（可能短于旁白），循环补齐避免画面黑尾；数字人素材与旁白等长
+    args = (["-stream_loop", "-1"] if src_attr == "video_path" else [])         + ["-i", local_av.name]
     if scene.audio_path:
         shutil.copy(scene.audio_path, workdir / Path(scene.audio_path).name)
         args += ["-i", Path(scene.audio_path).name]
@@ -1304,8 +1305,8 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
                   "-c:a", "aac", "-ar", "44100", "-ac", "2", silent.name]
         try:
             ffmpeg(xargs, cwd=workdir)
-        except (subprocess.SubprocessError, OSError):
-            xfade_ok = False
+        except RuntimeError:
+            xfade_ok = False        # media.ffmpeg 对非零退出码抛 RuntimeError
     if not xfade_ok:
         concat_list = workdir / "concat.txt"
         concat_list.write_text(

@@ -50,9 +50,9 @@ def run(ctx: Context) -> None:
                 draft_folder=str(publish_cfg.get("draft_folder") or ""),
                 task_id=ctx.state.task_id)
             metadata["files"]["draft"] = "draft/draft_content.json"
-            ctx.logger.info("剪映草稿导出: %s（%s，%d 段，%s）",
+            ctx.logger.info("剪映草稿导出: %s（%s，%d 段，%d 条配音）",
                             info["dir"], info["mode"], info["segments"],
-                            "字幕已还原未收缩轴" if info["subtitle_unshrunk"] else "字幕原轴")
+                            info["voice_segments"])
         except ImportError:
             ctx.logger.warning(
                 "publish.draft 已开启但未安装 pyJianYingDraft（uv sync --extra draft），"

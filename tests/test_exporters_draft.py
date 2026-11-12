@@ -68,7 +68,6 @@ def test_build_draft_standalone_package(tmp_path):
 
     assert info["mode"] == "standalone" and info["segments"] == 3
     assert info["voice_segments"] == 3
-    assert info["subtitle_unshrunk"] is True
     content_path = Path(info["content"])
     assert content_path.exists()
     assert (Path(info["dir"]) / "draft_meta_info.json").exists()   # 剪映可识别的完整脚手架
@@ -83,7 +82,8 @@ def test_build_draft_standalone_package(tmp_path):
     assert audio_segs == 3                                          # 无 BGM 配置 → 仅配音轨
     text_track = tracks["text"]
     assert len(text_track["segments"]) == 1
-    assert text_track["segments"][0]["target_timerange"]["start"] == 1_200_000
+    # final.srt 即未收缩轴，与草稿 butt-joint 时间轴一致：cue 原样透传（不再偏移）
+    assert text_track["segments"][0]["target_timerange"]["start"] == 800_000
     assert content["duration"] == int(round(sum(DURATIONS) * 1_000_000))
 
 
