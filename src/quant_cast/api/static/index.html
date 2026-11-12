@@ -934,6 +934,8 @@ function toggleEditScene(id) {
     <input id="e_voice_${id}" value="${escapeHtml(s.voice_id || "narrator")}" placeholder="narrator">
     <label>转场（进入本镜，与上一镜接缝处）</label>
     <select id="e_trans_${id}">${opt(TRANSITIONS, s.transition)}</select>
+    <label>动效（仅 Remotion 渲染器支持）</label>
+    <select id="e_effect_${id}">${opt(["none", "card_flip", "pop_in", "number_roll"], s.effect || "none")}</select>
     <label>滤镜（LUT 仅 ffmpeg_card 支持，需 storyboard 里填 lut:路径）</label>
     <select id="e_filter_${id}">${opt(["", "grayscale", "sepia", "invert", "warm", "cool", "fade"],
       s.filter && s.filter.startsWith("lut:") ? "" : (s.filter || ""))}
@@ -961,6 +963,7 @@ async function saveScene(id) {
     voice_id: val("e_voice").trim() || "narrator",
     transition: val("e_trans"),
     filter: val("e_filter"),
+    effect: val("e_effect"),
     visual,
   };
   try {

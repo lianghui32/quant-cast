@@ -784,7 +784,8 @@ def rollback_and_resume(task_id: str, req: RollbackResumeRequest) -> dict:
 
 # ---------------- 分镜编辑器：字段级 PATCH + 单卡预览 ----------------
 
-_SCENE_FIELDS = {"narration", "duration_hint", "voice_id", "transition", "filter"}
+_SCENE_FIELDS = {"narration", "duration_hint", "voice_id", "transition", "filter",
+                  "effect"}
 _VISUAL_FIELDS = {"text", "heading", "body", "latex", "code", "language",
                   "highlight_lines", "points", "product_name", "price",
                   "original_price", "image_path", "prompt", "avatar_video_path",

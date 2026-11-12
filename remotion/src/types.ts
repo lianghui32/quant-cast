@@ -13,6 +13,7 @@ export interface SceneVisual {
   image_path?: string;
   prompt?: string;
   avatar_video_path?: string;
+  stats?: {value?: string; label?: string}[];
   overlay?: {
     type?: 'image' | 'lottie';
     path?: string;
@@ -34,6 +35,7 @@ export interface Scene {
   end?: number;
   transition?: string; // 进入本镜的转场（与 FFmpeg xfade 语义对齐）；"auto"/缺省 = fade
   filter?: string;     // 逐场景滤镜预置名；LUT 仅 ffmpeg_card 支持，Remotion 回退无滤镜
+  effect?: string; // 动效模板（Remotion 专属）：card_flip | pop_in | number_roll
 }
 
 export interface Storyboard {

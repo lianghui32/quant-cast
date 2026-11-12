@@ -180,6 +180,11 @@ FILTER_PRESETS: dict[str, dict[str, str]] = {
 }
 
 
+# 动效模板：none | card_flip(翻转入场) | pop_in(气泡弹出) | number_roll(数字滚动)。
+# 仅 Remotion 渲染器支持；ffmpeg_card 下忽略（Context Signal 有 info 级提示）。
+ALLOWED_EFFECTS: frozenset[str] = frozenset({"none", "card_flip", "pop_in", "number_roll"})
+
+
 class Scene(BaseModel):
     id: int
     type: SceneType
@@ -188,6 +193,7 @@ class Scene(BaseModel):
     duration_hint: float = 4.0
     transition: str = "auto"            # 进入本镜的转场（与上一镜接缝处）；"auto"=由 s2 按 Profile 转场池分配
     filter: str = ""                    # 逐场景滤镜：预置名 / "lut:<路径>"；空 = 无滤镜
+    effect: str = "none"                # 动效模板（Remotion 专属）；none = 无动效
     # —— 以下由后续阶段回填 ——
     voice_id: str = "narrator"          # 预留：多角色配音（剧本 profile）
     audio_path: Optional[str] = None
@@ -213,6 +219,14 @@ class Scene(BaseModel):
             return v
         raise ValueError(f"未知滤镜 {v!r}（可用预置：{'、'.join(FILTER_PRESETS)}；"
                          "或 lut:<路径>）")
+
+    @field_validator("effect")
+    @classmethod
+    def _check_effect(cls, v: str) -> str:
+        v = (v or "none").strip().lower()
+        if v in ALLOWED_EFFECTS:
+            return v
+        raise ValueError(f"未知动效 {v!r}（可用：{'、'.join(sorted(ALLOWED_EFFECTS))}）")
 
 
 class Storyboard(BaseModel):

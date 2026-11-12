@@ -63,6 +63,12 @@ def validate_rules(signal: ContextSignal, facts: dict[str, Any]) -> dict[str, An
             duration = facts.get("duration")
             if limit and duration and duration > int(limit) + 30:
                 target.append(f"{rid}: 成片 {duration:.1f}s 超出上限 {limit}s")
+        elif rid == "video.effect_remotion_only":
+            effects = [e for e in (facts.get("scene_effects") or [])
+                       if e not in ("none", "", None)]
+            if effects:
+                target.append(f"{rid}: {sorted(set(effects))} 动效在 ffmpeg_card 下"
+                              "不生效（需 remotion 渲染器）")
         elif rid == "video.transition_pace":
             xfade = facts.get("xfade_duration")
             if xfade and float(xfade) > 0.6:

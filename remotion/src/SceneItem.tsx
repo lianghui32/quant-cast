@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import {AbsoluteFill, continueRender, delayRender, Easing, Img, OffthreadVideo, interpolate, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, continueRender, delayRender, Easing, Img, OffthreadVideo, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Lottie} from '@remotion/lottie';
 import type {LottieAnimationData} from '@remotion/lottie';
 import {PrismLight as SyntaxHighlighter} from 'react-syntax-highlighter';
@@ -89,6 +89,99 @@ const LottieFromPath: React.FC<{path: string; style: React.CSSProperties}> = ({
   }
   return <Lottie animationData={data} style={style} loop />;
 };
+
+// 动效模板（Remotion 专属）：card_flip 翻转入场 / pop_in 气泡弹出 / number_roll 数字滚动
+const EffectWrap: React.FC<{effect?: string; children: React.ReactNode}> = ({
+  effect,
+  children,
+}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  if (effect === 'card_flip') {
+    const p = interpolate(frame, [0, 14], [0, 1], {
+      extrapolateRight: 'clamp',
+      easing: Easing.out(Easing.cubic),
+    });
+    return (
+      <AbsoluteFill style={{perspective: 1200}}>
+        <AbsoluteFill
+          style={{transform: `rotateY(${(1 - p) * 90}deg)`, opacity: p}}
+        >
+          {children}
+        </AbsoluteFill>
+      </AbsoluteFill>
+    );
+  }
+  if (effect === 'pop_in') {
+    const p = spring({frame, fps, config: {damping: 9, stiffness: 160}});
+    return (
+      <AbsoluteFill
+        style={{transform: `scale(${0.6 + p * 0.4})`, opacity: Math.min(1, p * 1.6)}}
+      >
+        {children}
+      </AbsoluteFill>
+    );
+  }
+  return <>{children}</>;
+};
+
+// 数字滚动：解析文本中的数字段，按进度插值（保留前后缀与小数位）
+const RollingNumber: React.FC<{text: string}> = ({text}) => {
+  const frame = useCurrentFrame();
+  const m = text.match(/^(\D*)(-?[0-9][0-9,]*(?:\.[0-9]+)?)(.*)$/);
+  if (!m) {
+    return <span>{text}</span>;
+  }
+  const [, pre, numStr, post] = m;
+  const target = parseFloat(numStr.replace(/,/g, ''));
+  const decimals = (numStr.split('.')[1] || '').length;
+  const p = interpolate(frame, [4, 26], [0, 1], {
+    extrapolateRight: 'clamp',
+    easing: Easing.out(Easing.cubic),
+  });
+  const cur = (target * p).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return (
+    <span>
+      {pre}
+      {cur}
+      {post}
+    </span>
+  );
+};
+
+function StatCard({scene, theme}: {scene: Scene; theme: Theme}) {
+  const v = scene.visual ?? {};
+  return (
+    <Center>
+      <Fade>
+        <div style={{textAlign: 'center'}}>
+          {(v.stats ?? []).map((st, i) => (
+            <div key={i} style={{margin: '18px 0'}}>
+              <div
+                style={{
+                  fontSize: 120,
+                  fontWeight: 800,
+                  color: theme.accent,
+                  lineHeight: 1.1,
+                }}
+              >
+                {scene.effect === 'number_roll' ? (
+                  <RollingNumber text={st.value ?? ''} />
+                ) : (
+                  st.value ?? ''
+                )}
+              </div>
+              <div style={{fontSize: 44, color: theme.text}}>{st.label}</div>
+            </div>
+          ))}
+        </div>
+      </Fade>
+    </Center>
+  );
+}
 
 const FilterWrap: React.FC<{filter?: string; children: React.ReactNode}> = ({
   filter,
@@ -329,7 +422,7 @@ function ProductShowcaseCard({scene, theme}: {scene: Scene; theme: Theme}) {
   );
 }
 
-function PriceTagCard({scene, theme}: {scene: Scene; theme: Theme}) {
+function PriceTagCard({scene, theme, effect}: {scene: Scene; theme: Theme; effect?: string}) {
   const v = scene.visual ?? {};
   const frame = useCurrentFrame();
   const scale = interpolate(frame, [0, 10], [0.6, 1], {extrapolateRight: 'clamp'});
@@ -337,8 +430,19 @@ function PriceTagCard({scene, theme}: {scene: Scene; theme: Theme}) {
     <Center>
       <div style={{textAlign: 'center', transform: `scale(${scale})`}}>
         <div style={{fontSize: 40, color: theme.primary}}>{v.text ?? '限时优惠'}</div>
-        <div style={{fontSize: 150, fontWeight: 800, color: theme.accent, lineHeight: 1.2}}>
-          {v.price}
+        <div
+          style={{
+            fontSize: 150,
+            fontWeight: 800,
+            color: theme.accent,
+            lineHeight: 1.2,
+          }}
+        >
+          {effect === 'number_roll' ? (
+            <RollingNumber text={v.price ?? ''} />
+          ) : (
+            v.price
+          )}
         </div>
         {v.original_price ? (
           <div
@@ -443,11 +547,13 @@ export const SceneItem: React.FC<{scene: Scene; theme: Theme}> = ({scene, theme}
       case 'product_showcase':
         return <ProductShowcaseCard scene={scene} theme={theme} />;
       case 'price_tag':
-        return <PriceTagCard scene={scene} theme={theme} />;
+        return <PriceTagCard scene={scene} theme={theme} effect={scene.effect} />;
       case 'cta_end':
         return <CtaCard text={v.text} theme={theme} />;
       case 'illustration':
         return <IllustrationCard scene={scene} theme={theme} />;
+      case 'stat_card':
+        return <StatCard scene={scene} theme={theme} />;
       case 'avatar_talking':
         return v.avatar_video_path ? (
           <AvatarCard scene={scene} />
@@ -460,7 +566,9 @@ export const SceneItem: React.FC<{scene: Scene; theme: Theme}> = ({scene, theme}
   })();
   return (
     <FilterWrap filter={scene.filter}>
-      <TransitionEnter transition={scene.transition}>{body}</TransitionEnter>
+      <EffectWrap effect={scene.effect}>
+        <TransitionEnter transition={scene.transition}>{body}</TransitionEnter>
+      </EffectWrap>
       <Overlay scene={scene} />
     </FilterWrap>
   );

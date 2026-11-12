@@ -169,6 +169,11 @@ def build_signal(config: AppConfig, task_id: str, stage: str,
         rules.append(ContextRule(
             id="video.max_duration_sec", severity="should", source="runtime",
             text=f"成片目标时长上限 {video['max_duration_sec']} 秒"))
+    if str(video.get("renderer", "ffmpeg_card")) == "ffmpeg_card":
+        rules.append(ContextRule(
+            id="video.effect_remotion_only", severity="info", source="runtime",
+            text="动效模板（Scene.effect：card_flip/pop_in/number_roll）仅 Remotion "
+                 "渲染器支持，ffmpeg_card 下将被忽略"))
     if video.get("xfade_duration"):
         constraints["xfade_duration"] = float(video["xfade_duration"])
         rules.append(ContextRule(

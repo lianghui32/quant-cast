@@ -230,6 +230,8 @@ def run(ctx: Context) -> None:
             "duration": duration,
             "xfade_duration": float(cfg["video"].get("xfade_duration", 0.4)),
             "scene_types": [s.type.value for s in storyboard.scenes],
+            "scene_effects": [s.effect for s in storyboard.scenes],
+            "renderer": str(cfg["video"].get("renderer", "ffmpeg_card")),
             "corner_badge": bool(cfg.profile.get("corner_badge")),
         }
         result = validate_rules(signal, facts)
