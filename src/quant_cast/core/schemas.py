@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -72,6 +72,22 @@ class SceneType(str, Enum):
     STAT_CARD = "stat_card"           # 数字统计卡（大数字+标签组）
 
 
+class OverlaySpec(BaseModel):
+    """场景贴纸/动效叠加层（单层）。
+
+    type=image 为 PNG 透明贴纸（双渲染器支持）；type=lottie 为 Lottie 动效
+    （仅 Remotion 渲染，ffmpeg_card 下跳过）。path 相对项目根或绝对。
+    """
+    type: Literal["image", "lottie"] = "image"
+    path: str = ""
+    position: Literal["top-left", "top-center", "top-right", "center-left", "center",
+                      "center-right", "bottom-left", "bottom-center",
+                      "bottom-right"] = "bottom-right"
+    scale: float = Field(default=1.0, ge=0.1, le=3.0)
+    opacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    margin: int = Field(default=40, ge=0, le=400)
+
+
 class SceneVisual(BaseModel):
     text: str = ""
     heading: str = ""
@@ -106,6 +122,8 @@ class SceneVisual(BaseModel):
     output_text: str = ""         # code_output 镜头：运行 stdout / stderr 文本
     is_error: bool = False        # code_output 镜头：是否为报错输出（用警示色）
     caption: str = ""             # chart 镜头：图表标题 / 说明
+    # —— 贴纸 / 动效叠加 ——
+    overlay: Optional[OverlaySpec] = None
 
 
 class ProductInfo(BaseModel):

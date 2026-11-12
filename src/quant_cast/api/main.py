@@ -790,7 +790,7 @@ _VISUAL_FIELDS = {"text", "heading", "body", "latex", "code", "language",
                   "original_price", "image_path", "prompt", "avatar_video_path",
                   "messages", "alert_title", "alert_body", "actions", "left",
                   "right", "quote", "quote_sub", "stats", "output_text",
-                  "is_error", "caption"}
+                  "is_error", "caption", "overlay"}
 
 
 class StoryboardEditRequest(BaseModel):

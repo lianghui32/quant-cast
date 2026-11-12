@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@remotion/cli": "4.0.242",
+    "@remotion/lottie": "^4.0.242",
     "katex": "0.16.11",
     "react": "18.3.1",
     "react-dom": "18.3.1",

@@ -13,6 +13,14 @@ export interface SceneVisual {
   image_path?: string;
   prompt?: string;
   avatar_video_path?: string;
+  overlay?: {
+    type?: 'image' | 'lottie';
+    path?: string;
+    position?: string;
+    scale?: number;
+    opacity?: number;
+    margin?: number;
+  };
 }
 
 export interface Scene {

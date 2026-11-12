@@ -161,6 +161,42 @@ class CardRenderer:
     # -- 各场景类型 --
     _progress: tuple[int, int] | None = None
 
+    def _apply_overlay(self, card_path: Path, overlay) -> None:
+        """把贴纸叠加到已渲染卡片：九宫格定位 + 缩放 + 透明度。
+
+        lottie 类型仅 Remotion 支持（此处静默跳过）；素材缺失 fail-soft，卡片保持原样。
+        """
+        from PIL import Image
+
+        if overlay.type == "lottie":
+            return
+        src = Path(overlay.path)
+        if not src.is_absolute():
+            src = PROJECT_ROOT / src
+        if not src.exists():
+            return
+        card = Image.open(card_path).convert("RGBA")
+        sticker = Image.open(src).convert("RGBA")
+        sw, sh = max(1, int(sticker.width * overlay.scale)), \
+            max(1, int(sticker.height * overlay.scale))
+        sticker = sticker.resize((sw, sh))
+        if overlay.opacity < 1.0:
+            sticker.putalpha(sticker.getchannel("A").point(
+                lambda a: int(a * overlay.opacity)))
+        m = overlay.margin
+        pos = {
+            "top-left": (m, m), "top-center": ((card.width - sw) // 2, m),
+            "top-right": (card.width - sw - m, m),
+            "center-left": (m, (card.height - sh) // 2),
+            "center": ((card.width - sw) // 2, (card.height - sh) // 2),
+            "center-right": (card.width - sw - m, (card.height - sh) // 2),
+            "bottom-left": (m, card.height - sh - m),
+            "bottom-center": ((card.width - sw) // 2, card.height - sh - m),
+            "bottom-right": (card.width - sw - m, card.height - sh - m),
+        }[overlay.position]
+        card.alpha_composite(sticker, dest=pos)
+        card.convert("RGB").save(card_path)
+
     def render(self, scene: Scene, out_path: Path,
                progress: tuple[int, int] | None = None) -> None:
         self._progress = progress
@@ -186,6 +222,8 @@ class CardRenderer:
             SceneType.STAT_CARD: self._stat_card,
         }[scene.type]
         handler(scene.visual, out_path)
+        if scene.visual.overlay:
+            self._apply_overlay(out_path, scene.visual.overlay)
 
     def _hook(self, v, out_path: Path) -> None:
         img, draw = self._new_card()

@@ -1,7 +1,9 @@
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import {AbsoluteFill, Easing, Img, OffthreadVideo, interpolate, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
+import {AbsoluteFill, continueRender, delayRender, Easing, Img, OffthreadVideo, interpolate, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
+import {Lottie} from '@remotion/lottie';
+import type {LottieAnimationData} from '@remotion/lottie';
 import {PrismLight as SyntaxHighlighter} from 'react-syntax-highlighter';
 import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript';
 import python from 'react-syntax-highlighter/dist/esm/languages/prism/python';
@@ -35,6 +37,57 @@ const FILTER_CSS: Record<string, string> = {
   warm: 'sepia(0.25) saturate(1.15)',
   cool: 'saturate(1.05) hue-rotate(15deg)',
   fade: 'saturate(0.65) contrast(0.9)',
+};
+
+const POS_CSS: Record<string, React.CSSProperties> = {
+  'top-left': {top: 40, left: 40},
+  'top-center': {top: 40, left: '50%', transform: 'translateX(-50%)'},
+  'top-right': {top: 40, right: 40},
+  'center-left': {top: '50%', left: 40, transform: 'translateY(-50%)'},
+  center: {top: '50%', left: '50%', transform: 'translate(-50%, -50%)'},
+  'center-right': {top: '50%', right: 40, transform: 'translateY(-50%)'},
+  'bottom-left': {bottom: 40, left: 40},
+  'bottom-center': {bottom: 40, left: '50%', transform: 'translateX(-50%)'},
+  'bottom-right': {bottom: 40, right: 40},
+};
+
+// 场景贴纸/动效叠加：image 双渲染器支持，lottie 仅 Remotion（素材缺失静默跳过）
+const Overlay: React.FC<{scene: Scene}> = ({scene}) => {
+  const o = scene.visual?.overlay;
+  if (!o?.path) {
+    return null;
+  }
+  const style: React.CSSProperties = {
+    position: 'absolute',
+    ...(POS_CSS[o.position ?? 'bottom-right'] ?? POS_CSS['bottom-right']),
+    transform: `${(POS_CSS[o.position ?? 'bottom-right'] ?? {}).transform ?? ''} scale(${o.scale ?? 1})`,
+    opacity: o.opacity ?? 1,
+  };
+  if (o.type === 'lottie') {
+    return <LottieFromPath path={o.path} style={style} />;
+  }
+  return <Img src={staticFile(o.path)} style={style} />;
+};
+
+const LottieFromPath: React.FC<{path: string; style: React.CSSProperties}> = ({
+  path,
+  style,
+}) => {
+  const [data, setData] = useState<LottieAnimationData | null>(null);
+  const [handle] = useState(() => delayRender(`lottie-${path}`));
+  useEffect(() => {
+    fetch(staticFile(path))
+      .then((r) => r.json())
+      .then((d) => {
+        setData(d as LottieAnimationData);
+        continueRender(handle);
+      })
+      .catch(() => continueRender(handle));
+  }, [path, handle]);
+  if (!data) {
+    return null;
+  }
+  return <Lottie animationData={data} style={style} loop />;
 };
 
 const FilterWrap: React.FC<{filter?: string; children: React.ReactNode}> = ({
@@ -408,6 +461,7 @@ export const SceneItem: React.FC<{scene: Scene; theme: Theme}> = ({scene, theme}
   return (
     <FilterWrap filter={scene.filter}>
       <TransitionEnter transition={scene.transition}>{body}</TransitionEnter>
+      <Overlay scene={scene} />
     </FilterWrap>
   );
 };
