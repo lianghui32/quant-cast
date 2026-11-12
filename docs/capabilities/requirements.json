@@ -6,85 +6,302 @@
     "partial": "部分实现，其余按 notes 中的计划推进",
     "blocked": "依赖外部凭据/资源，当前无法推进"
   },
-  "last_verified": null,
+  "last_verified": "2026-11-13T00:54:01",
   "entries": [
-    {"id": "STAGE-PIPELINE", "area": "pipeline", "title": "7 阶段流水线（断点续跑/批量）",
-     "status": "verified", "evidence": ["tests/test_pipeline_agent.py", "tests/test_graph.py", "tests/test_commands.py"],
-     "notes": "storyboard.json 唯一事实源；task_state.json 断点续跑；run-batch 批量"},
-    {"id": "PROFILE-PACK", "area": "content", "title": "5 内容 Profile（量化科普/带货/人设/代码/小说）",
-     "status": "verified", "evidence": ["tests/test_ecom.py", "tests/test_creator_story.py", "tests/test_code_demo.py", "tests/test_novel_profile.py"],
-     "notes": "新增 Profile = YAML + prompt 包，零业务代码"},
-    {"id": "RENDER-FFMPEG", "area": "renderer", "title": "ffmpeg_card 渲染器（Pillow 卡片 + Ken Burns + xfade）",
-     "status": "verified", "evidence": ["tests/test_compose_quality.py", "tests/test_render_one.py"],
-     "notes": ""},
-    {"id": "RENDER-REMOTION", "area": "renderer", "title": "Remotion 渲染器（动态画面）",
-     "status": "implemented", "evidence": ["tests/test_remotion_assets.py"],
-     "notes": "单测覆盖素材搬运/props；真机渲染依赖 remotion/node_modules，未纳入例行回归"},
-    {"id": "TTS-SUBTITLE", "area": "audio", "title": "逐场景 TTS + 词级字幕 + 真实时长回填时间轴",
-     "status": "verified", "evidence": ["tests/test_s5_dialogue.py"],
-     "notes": "edge-tts WordBoundary；字幕时间轴随 xfade 收缩重映射"},
-    {"id": "MULTI-VOICE", "area": "audio", "title": "多角色配音（纯对话分音 + 场景级音色）",
-     "status": "verified", "evidence": ["tests/test_s5_dialogue.py"],
-     "notes": "creator_story HR/我/妈妈 分音；voice_by_scene_type 场景级"},
-    {"id": "ASR-CALIBRATION", "area": "audio", "title": "faster-whisper 字幕校准",
-     "status": "implemented", "evidence": ["tests/test_asr_calibration.py"],
-     "notes": "单测用注入桩；模型下载与真机验证按用户决定留手动（uv sync --extra asr + tts.asr_calibration: true）"},
-    {"id": "QC-GATE", "area": "qc", "title": "质检门禁（敏感词/免责/价格一致/事实白名单/抖音安全）",
-     "status": "verified", "evidence": ["tests/test_qc_sensitive.py", "tests/test_figure_facts.py"],
-     "notes": ""},
-    {"id": "CAP-GATE", "area": "ops", "title": "能力门控 fail-closed（strict 模式）",
-     "status": "verified", "evidence": ["tests/test_capabilities.py"],
-     "notes": ""},
-    {"id": "CONTEXT-SIGNAL", "area": "ops", "title": "Context Signal（生成约束与 QC 同源）",
-     "status": "verified", "evidence": ["tests/test_context_signal.py"],
-     "notes": ""},
-    {"id": "EDITCMD", "area": "ops", "title": "EditCommand 事务日志与回滚",
-     "status": "verified", "evidence": ["tests/test_commands.py"],
-     "notes": "分镜编辑以伪阶段 edit_storyboard 入日志，可回滚"},
-    {"id": "MCP-SERVER", "area": "agent", "title": "MCP Server（16 工具 + 资源）",
-     "status": "verified", "evidence": ["tests/test_mcp.py"],
-     "notes": ""},
-    {"id": "API-CONSOLE", "area": "agent", "title": "REST API + 前端控制台",
-     "status": "verified", "evidence": ["tests/test_api.py", "tests/test_api_agent.py"],
-     "notes": ""},
-    {"id": "STORYBOARD-EDITOR", "area": "agent", "title": "分镜编辑器（PATCH + 单卡预览 + 重渲染闭环）",
-     "status": "verified", "evidence": ["tests/test_storyboard_editor_api.py"],
-     "notes": "真机端到端已验证（改口播→重渲→新字幕）；evidence 留档 data/runs/editor_e2e_001"},
-    {"id": "FACTOR-FACTORY", "area": "integration", "title": "因子工厂内容包对接",
-     "status": "implemented", "evidence": ["tests/test_factorfactory_glue.py"],
-     "notes": "HTTP mock 验证；真实对接依赖 QUANT_CAST_FF_DIR 指向因子工厂仓库"},
-    {"id": "TRANSITIONS", "area": "visual", "title": "镜头转场库（42 种 xfade，Profile 池）",
-     "status": "verified", "evidence": ["tests/test_compose_quality.py", "tests/test_schemas.py"],
-     "notes": "反超参照物（OpenTake 仅 CrossDissolve）；非叠化族接缝抑制相邻段 fade"},
-    {"id": "SFX", "area": "audio", "title": "接缝音效（whoosh/pop/ding，程序合成）",
-     "status": "verified", "evidence": ["tests/test_compose_quality.py"],
-     "notes": "真机混音验证：whoosh 接缝高频对比 +8.9dB、峰值合规（2026-11-12）"},
-    {"id": "SUBTITLE-PRESETS", "area": "visual", "title": "字幕样式预设（4 套 ASS）",
-     "status": "verified", "evidence": ["tests/test_compose_quality.py"],
-     "notes": "douyin 与历史输出逐字段一致；4 预设经真实 ffmpeg 烧录验证"},
-    {"id": "FILTERS", "area": "visual", "title": "逐场景滤镜/LUT（6 预置 + .cube）",
-     "status": "verified", "evidence": ["tests/test_filters.py"],
-     "notes": "LUT 仅 ffmpeg_card；Remotion 回退无滤镜"},
-    {"id": "OVERLAYS", "area": "visual", "title": "贴纸 + Lottie 动效叠加",
-     "status": "implemented", "evidence": ["tests/test_overlays.py"],
-     "notes": "Pillow 合成像素断言 + Lottie 资产校验；带 lottie 的真机 Remotion 渲染待抽查"},
-    {"id": "EFFECTS", "area": "visual", "title": "动效模板（card_flip/pop_in/number_roll）",
-     "status": "implemented", "evidence": ["tests/test_effects.py"],
-     "notes": "Remotion 专属；真机渲染待抽查；ffmpeg_card 下忽略并有 Signal 提示"},
-    {"id": "I2V", "area": "generation", "title": "图生视频（mock/dashscope/comfyui）",
-     "status": "implemented", "evidence": ["tests/test_i2v.py"],
-     "notes": "mock 真机验证；dashscope endpoint 按公开文档实现，首跑真实 key 可能需微调；comfyui 模板按本机节点微调"},
-    {"id": "BG-MUSIC", "area": "audio", "title": "BGM 人声闪避 + 响度归一",
-     "status": "verified", "evidence": ["tests/test_compose_quality.py"],
-     "notes": "loudnorm I=-14/TP=-1.5"},
-    {"id": "JIAN-YING-DRAFT", "area": "delivery", "title": "剪映草稿导出（四轨）",
-     "status": "verified", "evidence": ["tests/test_exporters_draft.py"],
-     "notes": "真机 s8 全路径导出验证（6 镜/4 配音/15 字幕）；字幕反向还原与 s6 严格互逆"},
-    {"id": "DELIVERY-FILES", "area": "delivery", "title": "成片交付（final.mp4/cover/publish.json）",
-     "status": "verified", "evidence": ["tests/test_api.py"],
-     "notes": "L1 人工上传，AIGC 声明默认开启"},
-    {"id": "LANGGRAPH", "area": "pipeline", "title": "LangGraph 编排（QC 后人工审核 interrupt）",
-     "status": "implemented", "evidence": ["tests/test_graph.py"],
-     "notes": "SQLite checkpoint；交互式审批需人值守"}
+    {
+      "id": "STAGE-PIPELINE",
+      "area": "pipeline",
+      "title": "7 阶段流水线（断点续跑/批量）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_pipeline_agent.py",
+        "tests/test_graph.py",
+        "tests/test_commands.py"
+      ],
+      "notes": "storyboard.json 唯一事实源；task_state.json 断点续跑；run-batch 批量",
+      "last_status": "pass"
+    },
+    {
+      "id": "PROFILE-PACK",
+      "area": "content",
+      "title": "5 内容 Profile（量化科普/带货/人设/代码/小说）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_ecom.py",
+        "tests/test_creator_story.py",
+        "tests/test_code_demo.py",
+        "tests/test_novel_profile.py"
+      ],
+      "notes": "新增 Profile = YAML + prompt 包，零业务代码",
+      "last_status": "pass"
+    },
+    {
+      "id": "RENDER-FFMPEG",
+      "area": "renderer",
+      "title": "ffmpeg_card 渲染器（Pillow 卡片 + Ken Burns + xfade）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_compose_quality.py",
+        "tests/test_render_one.py"
+      ],
+      "notes": "",
+      "last_status": "pass"
+    },
+    {
+      "id": "RENDER-REMOTION",
+      "area": "renderer",
+      "title": "Remotion 渲染器（动态画面）",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_remotion_assets.py"
+      ],
+      "notes": "单测覆盖素材搬运/props；真机渲染依赖 remotion/node_modules，未纳入例行回归",
+      "last_status": "pass"
+    },
+    {
+      "id": "TTS-SUBTITLE",
+      "area": "audio",
+      "title": "逐场景 TTS + 词级字幕 + 真实时长回填时间轴",
+      "status": "verified",
+      "evidence": [
+        "tests/test_s5_dialogue.py"
+      ],
+      "notes": "edge-tts WordBoundary；字幕时间轴随 xfade 收缩重映射",
+      "last_status": "pass"
+    },
+    {
+      "id": "MULTI-VOICE",
+      "area": "audio",
+      "title": "多角色配音（纯对话分音 + 场景级音色）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_s5_dialogue.py"
+      ],
+      "notes": "creator_story HR/我/妈妈 分音；voice_by_scene_type 场景级",
+      "last_status": "pass"
+    },
+    {
+      "id": "ASR-CALIBRATION",
+      "area": "audio",
+      "title": "faster-whisper 字幕校准",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_asr_calibration.py"
+      ],
+      "notes": "单测用注入桩；模型下载与真机验证按用户决定留手动（uv sync --extra asr + tts.asr_calibration: true）",
+      "last_status": "pass"
+    },
+    {
+      "id": "QC-GATE",
+      "area": "qc",
+      "title": "质检门禁（敏感词/免责/价格一致/事实白名单/抖音安全）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_qc_sensitive.py",
+        "tests/test_figure_facts.py"
+      ],
+      "notes": "",
+      "last_status": "pass"
+    },
+    {
+      "id": "CAP-GATE",
+      "area": "ops",
+      "title": "能力门控 fail-closed（strict 模式）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_capabilities.py"
+      ],
+      "notes": "",
+      "last_status": "pass"
+    },
+    {
+      "id": "CONTEXT-SIGNAL",
+      "area": "ops",
+      "title": "Context Signal（生成约束与 QC 同源）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_context_signal.py"
+      ],
+      "notes": "",
+      "last_status": "pass"
+    },
+    {
+      "id": "EDITCMD",
+      "area": "ops",
+      "title": "EditCommand 事务日志与回滚",
+      "status": "verified",
+      "evidence": [
+        "tests/test_commands.py"
+      ],
+      "notes": "分镜编辑以伪阶段 edit_storyboard 入日志，可回滚",
+      "last_status": "pass"
+    },
+    {
+      "id": "MCP-SERVER",
+      "area": "agent",
+      "title": "MCP Server（16 工具 + 资源）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_mcp.py"
+      ],
+      "notes": "",
+      "last_status": "pass"
+    },
+    {
+      "id": "API-CONSOLE",
+      "area": "agent",
+      "title": "REST API + 前端控制台",
+      "status": "verified",
+      "evidence": [
+        "tests/test_api.py",
+        "tests/test_api_agent.py"
+      ],
+      "notes": "",
+      "last_status": "pass"
+    },
+    {
+      "id": "STORYBOARD-EDITOR",
+      "area": "agent",
+      "title": "分镜编辑器（PATCH + 单卡预览 + 重渲染闭环）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_storyboard_editor_api.py"
+      ],
+      "notes": "真机端到端已验证（改口播→重渲→新字幕）；evidence 留档 data/runs/editor_e2e_001",
+      "last_status": "pass"
+    },
+    {
+      "id": "FACTOR-FACTORY",
+      "area": "integration",
+      "title": "因子工厂内容包对接",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_factorfactory_glue.py"
+      ],
+      "notes": "HTTP mock 验证；真实对接依赖 QUANT_CAST_FF_DIR 指向因子工厂仓库",
+      "last_status": "pass"
+    },
+    {
+      "id": "TRANSITIONS",
+      "area": "visual",
+      "title": "镜头转场库（42 种 xfade，Profile 池）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_compose_quality.py",
+        "tests/test_schemas.py"
+      ],
+      "notes": "反超参照物（OpenTake 仅 CrossDissolve）；非叠化族接缝抑制相邻段 fade",
+      "last_status": "pass"
+    },
+    {
+      "id": "SFX",
+      "area": "audio",
+      "title": "接缝音效（whoosh/pop/ding，程序合成）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_compose_quality.py"
+      ],
+      "notes": "真机混音验证：whoosh 接缝高频对比 +8.9dB、峰值合规（2026-11-12）",
+      "last_status": "pass"
+    },
+    {
+      "id": "SUBTITLE-PRESETS",
+      "area": "visual",
+      "title": "字幕样式预设（4 套 ASS）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_compose_quality.py"
+      ],
+      "notes": "douyin 与历史输出逐字段一致；4 预设经真实 ffmpeg 烧录验证",
+      "last_status": "pass"
+    },
+    {
+      "id": "FILTERS",
+      "area": "visual",
+      "title": "逐场景滤镜/LUT（6 预置 + .cube）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_filters.py"
+      ],
+      "notes": "LUT 仅 ffmpeg_card；Remotion 回退无滤镜",
+      "last_status": "pass"
+    },
+    {
+      "id": "OVERLAYS",
+      "area": "visual",
+      "title": "贴纸 + Lottie 动效叠加",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_overlays.py"
+      ],
+      "notes": "Pillow 合成像素断言 + Lottie 资产校验；带 lottie 的真机 Remotion 渲染待抽查",
+      "last_status": "pass"
+    },
+    {
+      "id": "EFFECTS",
+      "area": "visual",
+      "title": "动效模板（card_flip/pop_in/number_roll）",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_effects.py"
+      ],
+      "notes": "Remotion 专属；真机渲染待抽查；ffmpeg_card 下忽略并有 Signal 提示",
+      "last_status": "pass"
+    },
+    {
+      "id": "I2V",
+      "area": "generation",
+      "title": "图生视频（mock/dashscope/comfyui）",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_i2v.py"
+      ],
+      "notes": "mock 真机验证；dashscope endpoint 按公开文档实现，首跑真实 key 可能需微调；comfyui 模板按本机节点微调",
+      "last_status": "pass"
+    },
+    {
+      "id": "BG-MUSIC",
+      "area": "audio",
+      "title": "BGM 人声闪避 + 响度归一",
+      "status": "verified",
+      "evidence": [
+        "tests/test_compose_quality.py"
+      ],
+      "notes": "loudnorm I=-14/TP=-1.5",
+      "last_status": "pass"
+    },
+    {
+      "id": "JIAN-YING-DRAFT",
+      "area": "delivery",
+      "title": "剪映草稿导出（四轨）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_exporters_draft.py"
+      ],
+      "notes": "真机 s8 全路径导出验证（6 镜/4 配音/15 字幕）；字幕反向还原与 s6 严格互逆",
+      "last_status": "pass"
+    },
+    {
+      "id": "DELIVERY-FILES",
+      "area": "delivery",
+      "title": "成片交付（final.mp4/cover/publish.json）",
+      "status": "verified",
+      "evidence": [
+        "tests/test_api.py"
+      ],
+      "notes": "L1 人工上传，AIGC 声明默认开启",
+      "last_status": "pass"
+    },
+    {
+      "id": "LANGGRAPH",
+      "area": "pipeline",
+      "title": "LangGraph 编排（QC 后人工审核 interrupt）",
+      "status": "implemented",
+      "evidence": [
+        "tests/test_graph.py"
+      ],
+      "notes": "SQLite checkpoint；交互式审批需人值守",
+      "last_status": "pass"
+    }
   ]
 }
