@@ -81,6 +81,15 @@ def _truthy(value: Any) -> bool:
     return bool(value) and str(value).strip().lower() not in ("", "0", "false", "none", "null")
 
 
+def _importable(module: str) -> bool:
+    """真实导入探测（比 find_spec 可靠：user-site 里的残留包不会被误判为可用）。"""
+    try:
+        __import__(module)
+        return True
+    except Exception:  # noqa: BLE001 - ImportError/依赖缺失/加载错误都视为不可用
+        return False
+
+
 def _explicit_mock(name: str, label: str, provider: str) -> CapabilityStatus:
     return CapabilityStatus(
         name=name, label=label, provider=provider, mode="mock", degraded=False,
@@ -201,7 +210,7 @@ def inspect_capabilities(config: AppConfig) -> list[CapabilityStatus]:
     # —— ASR 字幕校准 —— #
     tts_sec = raw.get("tts", {}) or {}
     if tts_sec.get("asr_calibration"):
-        has_fw = importlib.util.find_spec("faster_whisper") is not None
+        has_fw = _importable("faster_whisper")
         out.append(CapabilityStatus(
             "asr", "ASR 字幕校准", "faster-whisper",
             "real" if has_fw else "unavailable", not has_fw,

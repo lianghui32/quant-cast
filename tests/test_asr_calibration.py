@@ -150,8 +150,11 @@ def test_s5_calibration_failure_falls_back(monkeypatch, tmp_path):
     assert "00:00:00,000 -->" in srt          # 未平移
 
 
-def test_capability_asr_gate():
-    """asr_calibration 开启 → 能力清单出现 asr 条目（未装包时 unavailable + 修复提示）。"""
+def test_capability_asr_gate(monkeypatch):
+    """asr_calibration 开启 → 出现 asr 条目；探测口径用 _importable（固定注入，
+    不受本机 user-site 残留包干扰）。"""
+    import quant_cast.core.capabilities as caps
+
     cfg = AppConfig({
         "paths": {}, "video": {"renderer": "ffmpeg_card"},
         "tts": {"provider": "edge_tts", "asr_calibration": True},
@@ -159,9 +162,16 @@ def test_capability_asr_gate():
         "avatar": {"provider": "mock"}, "profile_data": {}, "style_data": {},
         "runtime": {"strict": False},
     }, "quant_sci")
+
+    monkeypatch.setattr(caps, "_importable", lambda name: False)
     summary = capability_summary(cfg)
     asr = next(c for c in summary["capabilities"] if c["name"] == "asr")
     assert asr["mode"] == "unavailable" and "uv sync --extra asr" in asr["remediation"]
+
+    monkeypatch.setattr(caps, "_importable", lambda name: True)
+    summary = capability_summary(cfg)
+    asr = next(c for c in summary["capabilities"] if c["name"] == "asr")
+    assert asr["mode"] == "real" and asr["degraded"] is False
 
     cfg.raw["tts"]["asr_calibration"] = False
     summary = capability_summary(cfg)
