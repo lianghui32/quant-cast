@@ -125,17 +125,23 @@ const EffectWrap: React.FC<{effect?: string; children: React.ReactNode}> = ({
   return <>{children}</>;
 };
 
-// 数字滚动：解析文本中的数字段，按进度插值（保留前后缀与小数位）
-const RollingNumber: React.FC<{text: string}> = ({text}) => {
+// 数字滚动：解析文本中的数字段，按进度插值（保留前后缀与小数位）；
+// 动画窗口自适应镜头时长（短镜头内也能滚完，不再停在中间值）
+const RollingNumber: React.FC<{text: string; frames?: number}> = ({
+  text,
+  frames = 90,
+}) => {
   const frame = useCurrentFrame();
-  const m = text.match(/^(\D*)(-?[0-9][0-9,]*(?:\.[0-9]+)?)(.*)$/);
+  const raw = String(text ?? '');
+  const m = raw.match(/^(\D*)(-?[0-9][0-9,]*(?:\.[0-9]+)?)(.*)$/);
   if (!m) {
-    return <span>{text}</span>;
+    return <span>{raw}</span>;
   }
   const [, pre, numStr, post] = m;
   const target = parseFloat(numStr.replace(/,/g, ''));
   const decimals = (numStr.split('.')[1] || '').length;
-  const p = interpolate(frame, [4, 26], [0, 1], {
+  const windowEnd = Math.max(6, Math.min(26, frames - 2));
+  const p = interpolate(frame, [4, windowEnd], [0, 1], {
     extrapolateRight: 'clamp',
     easing: Easing.out(Easing.cubic),
   });
@@ -154,6 +160,8 @@ const RollingNumber: React.FC<{text: string}> = ({text}) => {
 
 function StatCard({scene, theme}: {scene: Scene; theme: Theme}) {
   const v = scene.visual ?? {};
+  const {fps} = useVideoConfig();
+  const frames = Math.max(2, Math.round((scene.audio_duration ?? scene.duration_hint ?? 4) * fps));
   return (
     <Center>
       <Fade>
@@ -169,12 +177,12 @@ function StatCard({scene, theme}: {scene: Scene; theme: Theme}) {
                 }}
               >
                 {scene.effect === 'number_roll' ? (
-                  <RollingNumber text={st.value ?? ''} />
+                  <RollingNumber text={st.value ?? ''} frames={frames} />
                 ) : (
-                  st.value ?? ''
+                  String(st.value ?? '')
                 )}
               </div>
-              <div style={{fontSize: 44, color: theme.text}}>{st.label}</div>
+              <div style={{fontSize: 44, color: theme.text}}>{String(st.label ?? '')}</div>
             </div>
           ))}
         </div>
@@ -424,6 +432,7 @@ function ProductShowcaseCard({scene, theme}: {scene: Scene; theme: Theme}) {
 
 function PriceTagCard({scene, theme, effect}: {scene: Scene; theme: Theme; effect?: string}) {
   const v = scene.visual ?? {};
+  const {fps} = useVideoConfig();
   const frame = useCurrentFrame();
   const scale = interpolate(frame, [0, 10], [0.6, 1], {extrapolateRight: 'clamp'});
   return (
@@ -439,9 +448,12 @@ function PriceTagCard({scene, theme, effect}: {scene: Scene; theme: Theme; effec
           }}
         >
           {effect === 'number_roll' ? (
-            <RollingNumber text={v.price ?? ''} />
+            <RollingNumber
+              text={String(v.price ?? '')}
+              frames={Math.round((scene.audio_duration ?? 4) * fps)}
+            />
           ) : (
-            v.price
+            String(v.price ?? '')
           )}
         </div>
         {v.original_price ? (

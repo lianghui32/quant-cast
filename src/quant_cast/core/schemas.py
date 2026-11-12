@@ -126,6 +126,21 @@ class SceneVisual(BaseModel):
     # —— 贴纸 / 动效叠加 ——
     overlay: Optional[OverlaySpec] = None
 
+    @field_validator("stats")
+    @classmethod
+    def _coerce_stats(cls, v: list[dict]) -> list[dict]:
+        """value/label 统一为字符串：数字/对象直传会让 Remotion 渲染崩溃。"""
+        out = []
+        for st in v or []:
+            if isinstance(st, dict):
+                out.append({"value": str(st.get("value", "")),
+                            "label": str(st.get("label", "")),
+                            **{k: val for k, val in st.items()
+                               if k not in ("value", "label")}})
+            else:
+                out.append({"value": str(st), "label": ""})
+        return out
+
 
 class ProductInfo(BaseModel):
     """电商商品卡：s1（product_card 解析器）产物。"""
