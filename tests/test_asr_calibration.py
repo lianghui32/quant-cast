@@ -37,12 +37,13 @@ def test_calibrate_within_threshold_untouched():
     assert drift == 0.0 and shifted == cues
 
 
-def test_calibrate_no_common_word_untouched():
-    """词表完全对不上（分词/标点差异）→ 不平移；首词前缀兜底可命中。"""
+def test_calibrate_text_mismatch_falls_back_to_timing():
+    """文本完全对不上（繁简/分词差异）→ 首 cue 时间差兜底（语言无关，不阻断校准）。"""
     cues = _cues((0.5, 0.8, "动量"), (0.9, 1.2, "因子"))
     asr = _cues((1.5, 1.8, "完全不同"), (1.9, 2.2, "词汇"))
     shifted, drift = s5_tts_subtitle._calibrate_cues(cues, asr, 0.2)
-    assert drift == 0.0 and shifted == cues
+    assert drift == pytest.approx(1.0)                      # 首 cue 起点差
+    assert shifted[0].start == pytest.approx(1.5)
 
     asr_prefix = _cues((1.3, 1.6, "动量因子"), (1.7, 2.0, "延续"))
     shifted, drift = s5_tts_subtitle._calibrate_cues(cues, asr_prefix, 0.2)
