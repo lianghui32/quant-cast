@@ -17,9 +17,10 @@ tts:
   provider: edge_tts
   voice: ${TTS_VOICE:zh-CN-YunxiNeural}
   rate: "+8%"             # 抖音节奏略快
-  asr_calibration: false  # true=用 faster-whisper 对每段配音做词级对齐校准
-                          # （需 uv sync --extra asr；首次运行自动下载模型 ~145MB，缓存后离线）
+  asr_calibration: true   # 用 faster-whisper 对每段配音做词级对齐校准
+                          # （需 uv sync --all-extras；首次运行自动下载模型 ~145MB，缓存后离线）
   asr_model: "base"       # whisper 模型尺寸：tiny/base/small（base ≈145MB）
+  asr_endpoint: "https://hf-mirror.com"  # 模型下载端点（国内网络直连 HF 常超时；置空回退官方）
   asr_drift_threshold: 0.2  # 漂移超过该秒数才平移字幕
 
 image:

@@ -24,7 +24,7 @@ dependencies = [
 [project.optional-dependencies]
 api = ["fastapi>=0.110", "uvicorn>=0.29"]
 webui = ["streamlit>=1.40"]
-asr = ["faster-whisper>=1.0"]
+asr = ["faster-whisper>=1.0", "av>=11,<14"]   # av>=14 在部分镜像无 Windows 轮子；av>=15 移除 faster-whisper 需要的 metadata_errors
 draft = [
     "pyjianyingdraft>=0.3.1",
 ]

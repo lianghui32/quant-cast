@@ -9,4 +9,5 @@ def create_asr(cfg: dict):
     if util.find_spec("faster_whisper") is None:
         raise ImportError("faster-whisper 未安装：uv sync --extra asr")
     from .whisper import WhisperASR
-    return WhisperASR(model_size=str(cfg.get("asr_model", "base")))
+    return WhisperASR(model_size=str(cfg.get("asr_model", "base")),
+                      endpoint=str(cfg.get("asr_endpoint") or ""))

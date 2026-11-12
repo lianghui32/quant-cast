@@ -84,11 +84,11 @@
       "id": "ASR-CALIBRATION",
       "area": "audio",
       "title": "faster-whisper 字幕校准",
-      "status": "implemented",
+      "status": "verified",
       "evidence": [
         "tests/test_asr_calibration.py"
       ],
-      "notes": "单测用注入桩；模型下载与真机验证按用户决定留手动（uv sync --extra asr + tts.asr_calibration: true）",
+      "notes": "真机验证完成（2026-11-13）：base 模型经 hf-mirror 下载，真实配音转写 12 词/2.8s（快于实时）；校准判漂移 0（edge-tts 时间戳本准，校准为保险网）；简体偏置 initial_prompt + 首 cue 时间差兜底解决繁简匹配",
       "last_status": "pass"
     },
     {

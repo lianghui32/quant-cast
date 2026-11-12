@@ -74,6 +74,10 @@ def _calibrate_cues(cues: list[SubtitleCue], asr_cues: list[SubtitleCue],
                 if norm(c.text).startswith(head):
                     delta = c.start - cues[0].start
                     break
+    if delta is None:
+        # 文本完全对不上（如繁简差异/分词差异）→ 首 cue 时间差兜底：
+        # 两条时间轴都从音频起点起算，首词起点之差即整段漂移（语言无关）。
+        delta = asr_cues[0].start - cues[0].start
     if delta is None or abs(delta) < threshold:
         return cues, 0.0
     shifted = [SubtitleCue(start=max(0.0, c.start + delta),
