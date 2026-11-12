@@ -24,10 +24,16 @@ dependencies = [
 [project.optional-dependencies]
 api = ["fastapi>=0.110", "uvicorn>=0.29"]
 webui = ["streamlit>=1.40"]
-dev = ["pytest>=8.0", "numpy>=1.26"]
+asr = ["faster-whisper>=1.0"]
 draft = [
     "pyjianyingdraft>=0.3.1",
 ]
+
+# dev 用 dependency-groups：uv run 默认安装。此前 dev 是 optional extra，
+# `uv sync --extra draft` 会把它剪掉，导致 `uv run pytest` 回退到 PATH 上
+# 另一套 Python（Microsoft Store）执行——环境错位的根源，勿改回。
+[dependency-groups]
+dev = ["pytest>=8.0", "numpy>=1.26"]
 
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
