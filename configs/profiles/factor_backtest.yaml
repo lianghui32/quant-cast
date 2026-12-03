@@ -1,0 +1,34 @@
+# 因子实测 Profile：只讲「这支因子的历史实测结果」（净值/指标/逐笔/最近信号/口径）
+# 【非默认】2026-11-28 起默认出片改为 factor_story（因子故事版，单版 2 分钟）；
+# 本 profile 与 quant_sci 配对的双版方案已停用（同质双发会被抖音判为批量低质），
+# 仅在想单独出「实测版」时用 --profiles factor_backtest 手动指定。
+profile: factor_backtest
+parser: markdown_article
+prompt_pack: factor_backtest
+style: quant_dark
+voices:
+  narrator: zh-CN-YunxiNeural
+scene_types: [hook_text, text_card, chart, summary, disclaimer]  # chart=预渲染数据图表卡（量化内容包）
+cover_illustration: false       # 实测版以数据图为主，不插 AI 配图
+kline_anim: true                # 核心镜头：把「最近一次信号案例」演成 K 线买卖点动画
+                                # （逐笔明细 + 个股日线取自因子工厂库，只读）
+transitions:
+  pool: [wipeleft, slideup, zoomin]
+video:
+  # 实测版是「逐笔实录」长片，目标 2 分钟；介绍版仍是 1 分钟级短视频（base 的 90s）。
+  # QC 实际放行上限 = max_duration_sec + 30（见 s7_qc），故 120 秒片长需 ≥90。
+  max_duration_sec: 120
+qc_rules: [sensitive_words, disclaimer, tech_probe, facts_consistency]
+qc:
+  facts_consistency: true   # 数字保真：口播/画面数值必须可溯源到 facts.json
+  douyin_safe: true         # 抖音合规：成片不得出现具体股票代码
+script:
+  max_narration_chars: 300      # 约 60-80 秒口播
+  hook_hint: "前 3 秒钩子：拿回测数字做反差（年化/回撤/胜率/逐笔）"
+  trade_window_days: 365        # 逐笔实录镜头的时间窗口（天）；更早的 K 线在缩略图里看不清
+  trades_per_month: 3           # 窗口内按月抽稀后每月留几笔（越少画面越从容）
+  # 逐笔实录是实测版的核心镜头，刻意做长：14 笔 × 5.5 秒 = 77 秒，
+  # 观众才能跟着 K 线一根根走、看清信号→买入→卖出的完整节奏。
+  # 实测版整片因此落在 2 分钟左右（介绍版仍为 1 分钟）。
+  max_tape_rows: 14             # 逐笔实录最多上屏几笔
+  sec_per_trade: 5.5            # 每笔交易分到几秒——太短观众来不及反应买卖点在哪

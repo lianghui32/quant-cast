@@ -49,35 +49,169 @@ def _resolved_figures(article: ArticleDoc) -> list[tuple[str, str]]:
     return out
 
 
+def _figure_narration(caption: str) -> str:
+    """给兜底插入的图表镜头补一句解说，避免「静默图卡」。
+
+    原来未认领的图会被堆在免责声明之前、且 narration 为空——观众看到一堆
+    没有讲解的图匆匆闪过，这正是「太模板」的观感来源之一。这里按 caption
+    生成一句自然的口播，让图出现时有人在讲它。
+    """
+    cap = (caption or "").strip().rstrip("。")
+    if not cap:
+        return "看这张图，数字都在上面。"
+    return f"看这张图：{cap}。"
+
+
 def _inject_figure_scenes(sb: Storyboard, article: ArticleDoc) -> Storyboard:
     """把 article 的图片块补成分镜 CHART 镜头（LLM 路径可能丢图）。
 
-    - 已有同路径 CHART 镜头则不重复；
-    - 插入位置：DISCLAIMER 之前（免责必须压轴）；
+    - LLM 已经排好位置的 CHART 镜头（只写了 caption、没写路径）优先绑定真实图，
+      保留它所在位置与口播——这样「讲到这张图」的镜头就在说话的地方；
+    - 没被认领的图**均匀散布到正文镜头之间**（而不是全堆到片尾静默闪过），
+      并补一句解说旁白，让图出现时有人在讲它；
     - 顺带剔除 LLM 编造的、指向不存在文件的 CHART 镜头（事实素材宁缺毋滥）。
     """
     figs = _resolved_figures(article)
     valid_paths = {p for p, _ in figs}
+
+    # 1) 先认领已绑定且文件真实存在的图
+    used: set[str] = set()
+    for s in sb.scenes:
+        if s.type == SceneType.CHART and s.visual.image_path in valid_paths:
+            used.add(s.visual.image_path)
+    free = [(p, cap) for p, cap in figs if p not in used]
+
+    # 2) 把「有 caption 但没路径（或路径不存在）」的 chart 镜头就地补图
+    for s in sb.scenes:
+        if s.type != SceneType.CHART or s.visual.image_path in valid_paths:
+            continue
+        if not free:
+            break
+        path, fig_cap = free.pop(0)
+        s.visual.image_path = path
+        if not s.visual.caption:
+            s.visual.caption = fig_cap
+        if not (s.narration or "").strip():       # 静默图卡补解说
+            s.narration = _figure_narration(s.visual.caption)
+        used.add(path)
+
+    # 3) 剩下的（真的没有图或指向坏文件）剔除
     sb.scenes = [s for s in sb.scenes
                  if s.type != SceneType.CHART or Path(s.visual.image_path).exists()]
     existing = {s.visual.image_path for s in sb.scenes if s.type == SceneType.CHART}
     add_new = [(p, cap) for p, cap in figs if p not in existing]
     if not add_new:
         return sb
-    insert_at = len(sb.scenes)
-    for i, s in enumerate(sb.scenes):
-        if s.type == SceneType.DISCLAIMER:
-            insert_at = i
-            break
+
+    # 4) 未认领的图：均匀散布到正文镜头之间，别全堆片尾。
+    #    候选落点 = 免责/总结之前的正文镜头（每张图后至少隔一个正文镜头）。
     new_scenes = [Scene(id=0, type=SceneType.CHART,
+                        narration=_figure_narration(cap),
                         visual=SceneVisual(caption=cap, image_path=p))
                   for p, cap in add_new]
-    sb.scenes = sb.scenes[:insert_at] + new_scenes + sb.scenes[insert_at:]
+    tail_start = len(sb.scenes)
+    for i, s in enumerate(sb.scenes):
+        if s.type in (SceneType.DISCLAIMER, SceneType.SUMMARY):
+            tail_start = i
+            break
+    body = sb.scenes[:tail_start]
+    tail = sb.scenes[tail_start:]
+    if len(body) <= 1:
+        # 正文太短（极端情况）：退回原行为，插在收尾之前
+        sb.scenes = body + new_scenes + tail
+    else:
+        # 把 n 张图摊到 body 的 n+1 个空隙里：第 i 个正文镜头后放第
+        # round((i+1)*n/len(body)) 张之前的图，保证每张图都落在中后段、不扎堆。
+        merged: list[Scene] = []
+        n = len(new_scenes)
+        emitted = 0
+        for i, sc in enumerate(body):
+            merged.append(sc)
+            upto = round((i + 1) * n / len(body))
+            while emitted < upto:
+                merged.append(new_scenes[emitted])
+                emitted += 1
+        while emitted < n:                     # 余数兜底（浮点取整可能漏）
+            merged.append(new_scenes[emitted])
+            emitted += 1
+        sb.scenes = merged + tail
     for i, s in enumerate(sb.scenes):
         s.id = i + 1
     return sb
 
 
+def _inject_kline_scene(sb: Storyboard, cfg, article: ArticleDoc) -> Storyboard:
+    """因子故事核心镜头：把「实盘案例」演成 K 线买卖点动画。
+
+    原分镜里「最近一次触发」是一张静态 K 线图（case_kline.png），观感雷同。
+    这里把它**替换**成动态交易过程镜头：K 线逐根长出 → 信号日 ▲ → 次日买入 ▲
+    → 持有 N 日 → 卖出 ▼ → 标出本笔收益。
+
+    数据由 s6 从因子工厂库只读取（逐笔明细 + 个股日线），此处只负责：
+      - 决定要不要插（仅启用了 kline_anim 的 profile，如 factor_story）；
+      - 找到承载它的位置（优先替换 case_kline 那张图卡，其次插在「总结/免责」前）；
+      - 写一段与动画节奏匹配的解说旁白。
+    """
+    if not cfg.profile.get("kline_anim"):
+        return sb
+    factor_id = _factor_id_of(article)
+    if not factor_id:
+        return sb
+
+    title = "实盘案例：K线买卖点"
+    narration = (
+        "光看曲线不过瘾，看几笔真实的：上面是某一次触发那只股票的K线，"
+        "黄点是信号日，红点是买入，青点是卖出，中间这段就是持有区间；"
+        "下面是这次窗口里的一串交易，日期、标的、持有几天、赚还是亏。"
+        "这几笔不是挑出来的特例，是这支因子最近一年反复触发的缩影。"
+    )
+    subtitle = "K线买卖点对照"
+
+    visual = SceneVisual(
+        kline_case=True,
+        kline_factor_id=factor_id,
+        kline_title=title,
+        kline_code_label=subtitle,
+    )
+
+    # 1) 优先就地替换「信号案例」那张图卡：位置最贴合解说上下文
+    for s in sb.scenes:
+        if s.type == SceneType.CHART and "case_kline" in (s.visual.image_path or ""):
+            s.type = SceneType.CHART
+            s.visual = visual
+            s.narration = narration
+            s.duration_hint = 20.0   # 动画需要足够时长演完四幕（约 4-6 笔 × 4 秒）
+            return sb
+
+    # 2) 没有案例图卡：插在「总结/免责」之前，让实盘案例落在故事线中后段
+    #    （回测成绩讲完 → 实盘案例 → 边界与风险收尾），演完还有收尾缓冲。
+    insert_at = len(sb.scenes)
+    for i, s in enumerate(sb.scenes):
+        if s.type in (SceneType.DISCLAIMER, SceneType.SUMMARY):
+            insert_at = i
+            break
+    insert_at = max(1, insert_at)            # 片头钩子必须保住，不能插到第 0 位
+    new_scene = Scene(id=0, type=SceneType.CHART, narration=narration,
+                      duration_hint=20.0, visual=visual)
+    sb.scenes = sb.scenes[:insert_at] + [new_scene] + sb.scenes[insert_at:]
+    for i, s in enumerate(sb.scenes):
+        s.id = i + 1
+    return sb
+
+
+def _factor_id_of(article: ArticleDoc) -> str:
+    """从内容包 meta.json 取因子 id（K 线动画要知道演绎哪支因子）。"""
+    if not article.source_path:
+        return ""
+    try:
+        meta = json.loads((Path(article.source_path).parent / "meta.json")
+                          .read_text(encoding="utf-8"))
+        return str((meta.get("targets") or {}).get("factor_id") or "").strip()
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+# 冲击型镜头的转场偏好：这些镜头需要「砸」出来的观感，不走轮换池。
 # 冲击型镜头的转场偏好：这些镜头需要「砸」出来的观感，不走轮换池。
 # 仅在 Profile 启用转场池时生效（池未配置 = 全 fade，不改变既有观感）。
 IMPACT_TRANSITIONS: dict[SceneType, str] = {
@@ -89,16 +223,29 @@ IMPACT_TRANSITIONS: dict[SceneType, str] = {
     SceneType.CTA_END: "circleopen",
 }
 
+# 按镜头**语义**分组的转场池（去模板化的关键）：原来所有非冲击镜头都从同一个
+# 池里固定顺序轮换，看两条片子会发现转场序列一模一样。这里按镜头「讲什么」
+# 分配——数据/图表用横向揭示（像翻页看数据），公式/代码用纵向下落（像推导），
+# 文字卡用柔和过渡，收尾用圆形揭示。同组内再轮换，避免机械重复。
+TRANSITION_BY_TYPE: dict[SceneType, tuple[str, ...]] = {
+    SceneType.CHART: ("wipeleft", "smoothleft", "slideleft", "wiperight"),
+    SceneType.FORMULA: ("slideup", "smoothup", "vertopen"),
+    SceneType.CODE: ("wipedown", "smoothdown", "slideup"),
+    SceneType.TEXT_CARD: ("dissolve", "fade", "smoothleft"),
+    SceneType.SUMMARY: ("circleopen", "fade"),
+    SceneType.DISCLAIMER: ("fade", "fadeblack"),
+}
+
 
 def resolve_transitions(storyboard: Storyboard, pool: list[str]) -> Storyboard:
-    """按 Profile 转场池给分镜分配转场（全流水线唯一分配点，s2 收口）。
+    """按镜头语义给分镜分配转场（全流水线唯一分配点，s2 收口）。
 
-    - "auto" 的镜头：冲击型镜头用专属转场（含首镜——hook 第一印象要砸出来，
-      ffmpeg_card 渲染器下首镜转场本就不可见，Remotion 下则是强开场）；非冲击镜头
-      首镜固定 fade（软起），其余按池轮换；
+    - 冲击型镜头（hook/价格/金句等）用专属转场（首镜要「砸」出来）；
+    - 其余镜头按语义分组取转场（图表=横向揭示、公式=纵向下落、文字卡=柔和、
+      收尾=圆形揭示），同组内轮换——避免每条片子转场序列完全相同；
+    - 语义组里的转场若不在 Profile 池内，回退到池内轮换，保证池仍是最终约束；
     - 显式指定过转场的镜头不覆盖（给后续人工编辑留口子）；
-    - 池为空（Profile 未启用）时 auto 全部回退 fade；
-    - 池中不在白名单的元素剔除（配置笔误不阻断流水线）。
+    - 池为空（Profile 未启用）时 auto 全部回退 fade。
     """
     valid_pool = [t for t in pool if t in ALLOWED_TRANSITIONS]
     if not valid_pool:                       # 池未启用（或全非法）：auto 回退 fade
@@ -106,18 +253,22 @@ def resolve_transitions(storyboard: Storyboard, pool: list[str]) -> Storyboard:
             if sc.transition == "auto":
                 sc.transition = "fade"
         return storyboard
+    pool_set = set(valid_pool)
     turn = 0
     for i, sc in enumerate(storyboard.scenes):
         if sc.transition != "auto":
             continue
         impact = IMPACT_TRANSITIONS.get(sc.type)
         if impact:
-            sc.transition = impact           # 冲击型优先于首镜规则（hook 要砸出来）
-        elif i == 0:
-            sc.transition = "fade"
-        else:
-            sc.transition = valid_pool[turn % len(valid_pool)]
-            turn += 1
+            sc.transition = impact           # 冲击型无条件优先（hook 要砸出来）
+            continue
+        if i == 0:
+            sc.transition = "fade"           # 非冲击型首镜软起
+            continue
+        group = TRANSITION_BY_TYPE.get(sc.type)
+        cands = ([t for t in group if t in pool_set] or valid_pool) if group else valid_pool
+        sc.transition = cands[turn % len(cands)]
+        turn += 1
     return storyboard
 
 
@@ -222,32 +373,37 @@ def local_storyboard(article: ArticleDoc, script: str, disclaimer: str,
             # 免责章节由结尾的专属 DISCLAIMER 镜头承担，文字卡不再复读
             continue
         para = _section_para(blocks, 90)
-        group: list[tuple[SceneType, SceneVisual, str]] = []
+        # 章节内镜头按原文块顺序排（图片在文字前时先出图，避免「上图是…」指空）
+        group: list[tuple[int, SceneType, SceneVisual, str]] = []
         if para:
-            group.append((SceneType.TEXT_CARD,
+            first_text = next((i for i, b in enumerate(blocks)
+                               if b.type in (BlockType.HEADING, BlockType.PARAGRAPH)), 0)
+            group.append((first_text, SceneType.TEXT_CARD,
                           SceneVisual(heading=_truncate(head, 10), body=para), para))
-        for b in blocks:
+        for idx, b in enumerate(blocks):
             if b.type == BlockType.MATH and not seen_formula:
                 seen_formula = True
-                group.append((SceneType.FORMULA, SceneVisual(latex=b.text),
+                group.append((idx, SceneType.FORMULA, SceneVisual(latex=b.text),
                               _section_bridge(head, blocks)))
             elif b.type == BlockType.CODE and not seen_code:
                 seen_code = True
                 lines = b.text.splitlines()
-                group.append((SceneType.CODE,
+                group.append((idx, SceneType.CODE,
                               SceneVisual(code=b.text, language=b.language or "python",
                                           highlight_lines=list(range(1, len(lines) + 1))[:1]),
                               _section_bridge(head, blocks)))
             elif b.type == BlockType.FIGURE:
                 hit = fig_map.get(b.path)
                 if hit:
-                    group.append((SceneType.CHART,
+                    group.append((idx, SceneType.CHART,
                                   SceneVisual(caption=hit[1], image_path=hit[0]),
                                   _section_bridge(head, blocks)))
+        group.sort(key=lambda item: item[0])
         # 章节多镜头：文字卡拿完整章节旁白，其余镜头静默展示（s5 用时长占位）
-        if len(group) > 1:
-            group = [(t, v, n if t == SceneType.TEXT_CARD else "") for t, v, n in group]
-        for t, v, n in group:
+        ordered = [(t, v, n) for _i, t, v, n in group]
+        if len(ordered) > 1:
+            ordered = [(t, v, n if t == SceneType.TEXT_CARD else "") for t, v, n in ordered]
+        for t, v, n in ordered:
             add(t, v, narration=n)
 
     add(SceneType.SUMMARY, SceneVisual(points=["理解原理", "动手复现", "再看回测"]),
@@ -579,9 +735,13 @@ def llm_script(ctx: Context, article: ArticleDoc) -> str:
 def llm_storyboard(ctx: Context, article: ArticleDoc, script: str) -> Storyboard:
     cfg = ctx.config
     codes = "\n\n".join(f"```{c.language}\n{c.text}\n```" for c in article.codes) or "（无）"
+    figures = "\n".join(
+        f"- 图表 {i}：{b.text or '（无说明）'}" for i, b in enumerate(article.figures, 1)
+    ) or "（无）"
     prompt = cfg.prompt(
         "storyboard_planner", script=script,
         formulas="\n".join(article.formulas) or "（无）", codes=codes,
+        figures=figures,
         disclaimer=cfg["qc"].get("disclaimer_text", ""),
     )
     raw = create_llm(cfg["llm"]).chat(prompt)
@@ -688,6 +848,8 @@ def run(ctx: Context) -> None:
     # 数据图表镜头：article 的 figure 块强制入镜（LLM 可能丢图），并剔除指向
     # 不存在文件的 CHART 镜头——事实素材宁缺毋滥
     storyboard = _inject_figure_scenes(storyboard, article)
+    # 实测版核心镜头：把「最近一次信号案例」演成 K 线买卖点动画，取代静态图卡。
+    storyboard = _inject_kline_scene(storyboard, cfg, article)
     storyboard = resolve_transitions(storyboard, pool)
     storyboard = resolve_voices(storyboard, voices_by_type)
     (ctx.task_dir / "script.txt").write_text(script, encoding="utf-8")

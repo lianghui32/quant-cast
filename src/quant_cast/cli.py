@@ -22,13 +22,13 @@ def _load_task_profile(task_id: str) -> str:
     state_path = PROJECT_ROOT / "data" / "runs" / task_id / "task_state.json"
     if state_path.exists():
         return TaskState.load(state_path.parent).profile
-    return "quant_sci"
+    return "factor_story"
 
 
 @app.command()
 def run(
     input: Path = typer.Argument(..., help="输入文章（Markdown）或商品卡（JSON）"),
-    profile: str = typer.Option("quant_sci", "--profile", "-p", help="内容类型 Profile"),
+    profile: str = typer.Option("factor_story", "--profile", "-p", help="内容类型 Profile"),
     task_id: Optional[str] = typer.Option(None, "--task-id", help="指定任务 ID（复跑用）"),
     from_stage: Optional[str] = typer.Option(None, "--from-stage",
                                              help="从指定阶段续跑，如 s6_compose"),
@@ -58,8 +58,36 @@ def run(
                 fg=typer.colors.YELLOW)
         raise typer.Exit(1)
     out = PROJECT_ROOT / "data" / "output" / state.task_id / "final.mp4"
+    # s8 现在写可读目录名（<日期>_<profile>_<标题>），不再用 task_id 当目录名：
+    # 从 publish.json 反查真实产物目录，查不到再退回旧布局。
+    out_dir = _published_dir(state.task_id)
     typer.echo(f"\n完成。任务目录: {PROJECT_ROOT / 'data' / 'runs' / state.task_id}")
-    typer.echo(f"成片: {out}")
+    if out_dir is not None:
+        typer.echo(f"成片: {out_dir / 'final.mp4'}")
+        typer.echo(f"封面: {out_dir / 'cover.png'}")
+        typer.echo(f"文案: {out_dir / 'publish.json'}")
+    else:
+        typer.echo(f"成片: {out}")
+
+
+def _published_dir(task_id: str):
+    """扫 data/output/*/publish.json 找 task_id 匹配的产物目录。"""
+    out_root = PROJECT_ROOT / "data" / "output"
+    if not out_root.is_dir():
+        return None
+    fallback = None
+    for pub in out_root.glob("*/publish.json"):
+        try:
+            meta = json.loads(pub.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if meta.get("task_id") != task_id:
+            continue
+        recheck = pub.parent
+        if (recheck / "final.mp4").exists():
+            return recheck
+        fallback = fallback or recheck
+    return fallback
 
 
 @app.command()
@@ -205,7 +233,9 @@ def run_graph(
             graph.invoke(Command(resume={"approve": ok}), config=thread)
             typer.echo("已批准发布" if ok else "已终止，未发布")
             break
-    typer.echo(f"任务目录: data/runs/{task_id}  产物: data/output/{task_id}/")
+    out_dir = _published_dir(task_id)
+    where = f"{out_dir}"
+    typer.echo(f"任务目录: data/runs/{task_id}  产物: {where}/")
 
 
 @app.command()

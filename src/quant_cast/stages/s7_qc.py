@@ -59,13 +59,34 @@ def _find_sensitive_hits(text: str, words: list[str]) -> list[str]:
 # —— 数字保真对账（facts_consistency，移植自因子工厂 quantcast_export）——
 # 契约：口播/字幕里出现的每个数值 token 必须能命中 facts.json 的 display 或
 # allow 白名单（专有名词/日期豁免）。LLM 润色只许搬运数字，不许生成新数字。
+# 边界规则：小数点是数字内部字符，数字 token 内不得从小数点后截断
+# （否则「IC0.044」「IR2.18」会被切成「044」「18」→ 误报，或整体漏检）。
+# 前置断言只排除数字/下划线/小数点，不排除字母：字母前缀（如 IC、IR、
+# 第5日）后紧跟的数字仍应被完整识别，以便与 facts 里的 display 对上。
 _NUM_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(-\d+\.\d+%?|-\d+%|\d+\.\d+%?|\d+%|\d+)(?![A-Za-z0-9_-])"
+    r"(?<![0-9_.])(-\d+\.\d+%?|-\d+%|\d+\.\d+%?|\d+%|\d+)(?![A-Za-z0-9_-])"
 )
 
 
+def _num_value(s: str) -> float | None:
+    """把展示用数值串（可能带 % / 正负号 / 尾随空格）转成 float。"""
+    t = s.strip().lstrip("+-").rstrip("%").strip()
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
 def _norm_num(s: str) -> str:
-    return s.strip().lstrip("+-").strip()
+    """数值归一化：100 与 100.0%、22.40% 与 22.4 视为同一个数。
+
+    LLM 润色/口播常把 facts 里的 ``100.0%`` 说成 ``100%``、把 ``0.00`` 说成 ``0``；
+    这类差异属于同一个数值，不该被判成「编造数字」。
+    """
+    v = _num_value(s)
+    if v is None:
+        return s.strip()
+    return f"{v:.6f}".rstrip("0").rstrip(".") or "0"
 
 
 def _scene_text(storyboard: Storyboard) -> str:
@@ -102,14 +123,30 @@ def _stock_code_hits(storyboard: Storyboard) -> list[str]:
     return hits
 
 
+# 量词豁免：数字紧跟这些字时属**时间/计数口径**，不是投资结论，无需在 facts
+# 登记。典型误报是「看1年期净值曲线」「持有5日」——「1」「5」在 facts 里查不到，
+# 但它们是描述窗口和持有期的口径，编不编造不影响合规判断。
+# 注意**不含** % 和「倍」：收益率与倍数属于投资数据，必须可溯源。
+_MEASURE_WORDS = ("年", "月", "周", "日", "天", "个", "只", "笔", "次", "条", "张", "根", "档")
+
+
+def _is_measure_word(text: str, pos: int) -> bool:
+    """数字 token 结束位置 ``pos`` 后紧跟量词时返回 True。"""
+    return text[pos:pos + 1] in _MEASURE_WORDS
+
+
 def _facts_missing(storyboard: Storyboard, facts_doc: dict) -> list[str]:
     known = {_norm_num(f.get("display", "")) for f in facts_doc.get("facts", [])}
     known |= {_norm_num(a.get("token", "")) for a in facts_doc.get("allow", [])}
+    text = _scene_text(storyboard)
     missing = []
-    for m in _NUM_TOKEN_RE.finditer(_scene_text(storyboard)):
+    for m in _NUM_TOKEN_RE.finditer(text):
         tok = _norm_num(m.group(1))
-        if tok and tok not in known:
-            missing.append(m.group(1))
+        if not tok or tok in known:
+            continue
+        if _is_measure_word(text, m.end()):
+            continue
+        missing.append(m.group(1))
     return missing
 
 

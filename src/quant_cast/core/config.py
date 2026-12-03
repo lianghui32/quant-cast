@@ -126,9 +126,11 @@ def load_config(profile: str = "quant_sci") -> AppConfig:
     style_name = profile_data.get("style", "quant_dark")
     style_data = _load_yaml(PROJECT_ROOT / "configs" / "styles" / f"{style_name}.yaml")
     merged = _deep_merge(base, {})
-    # 允许 profile 覆盖 qc / tts / image / avatar / subtitle 等基础配置
-    # （如电商广告法词表、专属风险提示、字幕样式预设）
-    for key in ("qc", "tts", "image", "avatar", "subtitle"):
+    # 允许 profile 覆盖 qc / tts / image / avatar / subtitle / script / video 等基础配置
+    # （如电商广告法词表、专属风险提示、字幕样式预设、逐笔实录节奏参数、成片时长上限）
+    # 注意 script 与 video 必须在列：profile 里配的 trade_window_days / sec_per_trade /
+    # max_duration_sec 若被丢掉，会静默回落到 base 默认值，表现为「配置改了却没效果」。
+    for key in ("qc", "tts", "image", "avatar", "subtitle", "script", "video"):
         if key in profile_data:
             merged[key] = _deep_merge(merged.get(key, {}), profile_data[key])
     merged["profile_data"] = profile_data

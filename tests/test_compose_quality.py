@@ -13,6 +13,61 @@ def test_hex_luma():
     assert _hex_luma("#FFF6EC") > 128      # 浅色背景
 
 
+def test_profile_script_overrides_reach_config():
+    """profile 的 script 段必须合并进最终配置。
+
+    回归背景：load_config 只合并 qc/tts/image/avatar/subtitle，script 被丢掉，
+    于是 profile 里配的 sec_per_trade / trade_window_days 全部静默回落到代码内
+    默认值——表现为「改了配置却没效果」，排查成本很高。
+    """
+    cfg = load_config("factor_backtest")
+    script = cfg.get("script", {})
+    assert script.get("sec_per_trade") == 5.5
+    assert script.get("max_tape_rows") == 14
+    assert script.get("trade_window_days") == 365
+
+
+def test_profile_script_does_not_leak_across_profiles():
+    """另一支 profile 没配 script 时，不该继承 factor_backtest 的值。"""
+    cfg = load_config("quant_sci")
+    assert cfg.get("script", {}).get("sec_per_trade") is None
+
+
+def test_profile_video_duration_override():
+    """实测版是 2 分钟长片，介绍版仍是 1 分钟级——时长上限必须按 profile 隔离。
+
+    QC 的放行上限是 max_duration_sec + 30（见 s7_qc），实测版 129s 成片
+    要求这个值至少 100。
+    """
+    assert load_config("factor_backtest").get("video", {}).get("max_duration_sec") == 120
+    assert load_config("quant_sci").get("video", {}).get("max_duration_sec") == 90
+
+
+def test_video_seconds_reads_real_duration(tmp_path):
+    """拼接时长必须按镜头视频的真实时长算，不能用旁白时长。
+
+    回归背景：逐笔实录镜头刻意长于旁白（旁白讲完动画继续演），若 xfade 偏移
+    按旁白算，镜头后半段会被整段丢弃——成片比镜头总和短一大截（实测 122s → 70s）。
+    """
+    import subprocess
+    from quant_cast.stages.s6_compose import _video_seconds
+    src = tmp_path / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=3.5",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+        capture_output=True, check=True)
+    assert abs(_video_seconds(src) - 3.5) < 0.2
+
+
+def test_video_seconds_returns_zero_on_bad_input(tmp_path):
+    """读不到时长时返回 0.0，让调用方回退到旁白时长而不是崩掉。"""
+    from quant_cast.stages.s6_compose import _video_seconds
+    assert _video_seconds(tmp_path / "not-a-video.mp4") == 0.0
+    junk = tmp_path / "junk.mp4"
+    junk.write_text("not a video", encoding="utf-8")
+    assert _video_seconds(junk) == 0.0
+
+
 def test_subtitle_colour_adapts_to_background():
     dark = load_config("quant_sci")        # quant_dark 背景 #0E1420（深）
     bright = load_config("ecom_selling")   # promo_bright 背景 #FFF6EC（浅）
@@ -337,13 +392,41 @@ def test_sfx_mix_plan():
     assert _sfx_mix_plan([("boom", 1.0)], 2, 0.25) == ([], [], [])
 
 
-def test_default_bgm_asset_available():
-    """P0-E：base.yaml 默认启用 BGM，内置免版权资产随仓库存在且可按项目根解析。"""
+def test_default_bgm_disabled_but_asset_kept():
+    """默认**不启用**背景音（口播量化内容靠人声+音效即可）。
+
+    2026-11-25 起 base.yaml 的 bgm.path 默认留空：_prepare_bgm 见到空值即跳过，
+    成片不再垫乐。内置免版权资产仍随仓库保留，需要时用 BGM_PATH 环境变量开启。
+    """
     from quant_cast.core.config import load_config
     from quant_cast.stages.s6_compose import PROJECT_ROOT
 
     cfg = load_config("quant_sci")
-    rel = cfg["bgm"]["path"]
-    assert rel, "默认配置应指向内置 BGM"
-    assert (PROJECT_ROOT / rel).exists(), f"BGM 资产缺失: {rel}"
+    assert cfg["bgm"]["path"] == "", "默认不应启用 BGM"
     assert float(cfg["bgm"]["volume"]) <= 0.3, "垫乐音量宜轻，不应抢人声"
+    # 资产保留，便于随时开启（不因默认关闭而删档）
+    asset = PROJECT_ROOT / "assets" / "bgm" / "ambient_pad.m4a"
+    assert asset.exists(), "内置 BGM 资产应随仓库保留，供 BGM_PATH 按需启用"
+
+
+def test_bgm_env_var_can_enable():
+    """设 BGM_PATH 时应能重新启用背景音（默认关闭不堵死功能）。
+
+    直接测 _expand_env 而不是 load_config：后者带 load_dotenv(override=True)，
+    会拿 .env 覆盖进程环境变量，导致本用例受本机 .env 影响而失真。
+    """
+    import os
+    from quant_cast.core.config import _expand_env
+
+    old = os.environ.get("BGM_PATH")
+    os.environ["BGM_PATH"] = "assets/bgm/ambient_pad.m4a"
+    try:
+        assert _expand_env("${BGM_PATH:}") == "assets/bgm/ambient_pad.m4a"
+    finally:
+        if old is None:
+            os.environ.pop("BGM_PATH", None)
+        else:
+            os.environ["BGM_PATH"] = old
+    # 未设置时回退到默认值（此处默认即空 = 不启用）
+    os.environ.pop("BGM_PATH", None)
+    assert _expand_env("${BGM_PATH:}") == ""

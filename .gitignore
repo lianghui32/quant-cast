@@ -16,3 +16,29 @@ remotion/public/
 
 # 端到端验证的临时输入（运行时数据，不入库）
 data/inputs/submitted_*.md
+
+# 本地因子池（从 Factor-Factory 导出的选题数据，运行时数据，不入库）
+data/factors/
+
+# 因子工厂导出的内容包（含本地行情/因子数据，不入库）
+data/inputs/factorfactory/
+
+# pytest 临时目录
+pytest-of-*/
+
+# 测试/调试残留（qc_api_* 是 API 用例的产物目录，tmp* 是各阶段临时文件）
+qc_api_*/
+tmp*/
+tmp*.*
+
+# 本地运行产物与调试残留（不入库：含成片 mp4 / 调试图，体积大且非源码）
+_archive/
+_tape/
+导出
+
+# IDE / 工具本地目录
+.codebuddy/
+.memsearch/
+.screenshots/
+.playwright-cli/
+.zcode/

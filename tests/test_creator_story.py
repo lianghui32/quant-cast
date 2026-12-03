@@ -84,8 +84,22 @@ def test_new_card_types_render(tmp_path):
         assert out.exists() and out.stat().st_size > 0
 
 
-def test_s3_refiner_degrades_without_llm():
-    """LLM 不可用时精修降级：原提示词保留、mock provider 仍出图，不阻断。"""
+def test_s3_refiner_degrades_without_llm(monkeypatch):
+    """LLM 不可用时精修降级：原提示词保留、mock provider 仍出图，不阻断。
+
+    必须把 LLM 显式打桩成「抛异常」，不能依赖运行环境没有 key——
+    开发机配了 .env 里的 LLM_API_KEY 时，真 LLM 会成功精修，这条断言就假失败。
+    """
+    import importlib
+
+    s3 = importlib.import_module("quant_cast.stages.s3_assets")
+
+    class BrokenLLM:
+        def chat(self, prompt: str) -> str:
+            raise RuntimeError("LLM 不可用（测试打桩）")
+
+    monkeypatch.setattr(s3, "create_llm", lambda cfg: BrokenLLM())
+
     config = load_config("creator_story")
     ctx = make_context(config, "s3cs_" + uuid.uuid4().hex[:6])
     sb = Storyboard(title="t", scenes=[

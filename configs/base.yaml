@@ -43,7 +43,8 @@ avatar:
   heygen_api_key: ${HEYGEN_API_KEY:}
 
 bgm:
-  path: ${BGM_PATH:assets/bgm/ambient_pad.m4a}  # 内置免版权氛围垫乐（程序合成，无第三方版权）；留空则不启用
+  path: ${BGM_PATH:}     # 默认不启用背景音（口播量化内容靠人声+音效即可）；
+                         # 需要时在 .env 设 BGM_PATH 指向音频文件，或改回 assets/bgm/ambient_pad.m4a
   volume: 0.2            # BGM 混合音量（相对人声），垫乐宜轻不宜抢
 
 publish:

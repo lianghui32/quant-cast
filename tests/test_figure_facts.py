@@ -142,6 +142,31 @@ def test_inject_dedupes_and_drops_bogus_charts(tmp_path: Path):
     assert charts[0].visual.image_path == real
 
 
+def test_inject_binds_caption_chart_in_place(tmp_path: Path):
+    """LLM 只写了 caption 的 chart 镜头要就地绑图，保留位置与口播（实测版靠这个）。"""
+    article = _make_article(tmp_path, with_file=True)
+    real = str(tmp_path / "figures" / "nav.png")
+    sb = Storyboard(
+        title="t",
+        scenes=[
+            Scene(id=1, type=SceneType.HOOK_TEXT, visual=SceneVisual(text="钩子")),
+            # 占位 chart：只有 caption，没有路径，且夹在讲解中间
+            Scene(id=2, type=SceneType.CHART,
+                  narration="看这条曲线，一年涨了两成",
+                  visual=SceneVisual(caption="因子净值曲线")),
+            Scene(id=3, type=SceneType.TEXT_CARD, visual=SceneVisual(body="讲解")),
+            Scene(id=4, type=SceneType.DISCLAIMER, visual=SceneVisual(text=DISCLAIMER)),
+        ],
+    )
+    out = _inject_figure_scenes(sb, article)
+    assert [s.type.value for s in out.scenes] == [
+        "hook_text", "chart", "text_card", "disclaimer"]
+    chart = out.scenes[1]
+    assert chart.visual.image_path == real
+    assert chart.narration == "看这条曲线，一年涨了两成"
+    assert chart.visual.caption == "因子净值曲线"
+
+
 def test_facts_missing_matches_display_and_allow():
     facts_doc = {
         "facts": [

@@ -106,6 +106,13 @@ class SceneVisual(BaseModel):
     prompt: str = ""              # illustration 的文生图提示词
     avatar_video_path: str = ""   # avatar_talking 生成的数字人视频
     video_path: str = ""          # 图生视频镜头（s3 可选生成；存在时优先于静态配图）
+    # —— 量化实测（factor_backtest）：净值曲线 + 全市场买卖点动画 ——
+    # 置 true 时 s6 会用「因子工厂库的净值序列 + 全量逐笔明细」渲染动态画面，
+    # 取代静态卡片。这是实测版与介绍版拉开差异的关键镜头。
+    kline_case: bool = False
+    kline_factor_id: str = ""     # 要展示哪支因子（留空则从内容包 meta 推断）
+    kline_title: str = ""         # 动画标题（留空用默认文案）
+    kline_code_label: str = ""    # 副标题文案（如「全市场逐笔买卖点」）
     # —— 人设故事（creator_story）字段 ——
     messages: list[dict] = Field(default_factory=list)  # 聊天框: [{speaker, text, side: left|right}]
     alert_title: str = ""         # 弹窗标题，如「卖出信号」

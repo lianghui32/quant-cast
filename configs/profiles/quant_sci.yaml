@@ -1,4 +1,6 @@
 # 量化科普 Profile：绑定解析器/prompt包/风格/音色/QC规则
+# 【非默认】2026-11-28 起默认出片改为 factor_story（因子故事版，单版 2 分钟）；
+# 本 profile 作为「因子介绍版」保留，仅在想单独出时用 --profiles quant_sci 手动指定。
 profile: quant_sci
 parser: markdown_article
 prompt_pack: quant_sci

@@ -5,6 +5,9 @@ Remotion 渲染器为 Phase 2 的可替换实现，scene 契约不变。
 """
 from __future__ import annotations
 
+import json
+import os
+import re
 from pathlib import Path
 
 import matplotlib
@@ -18,6 +21,114 @@ from ..core.pipeline import Context
 from ..core.schemas import ALLOWED_TRANSITIONS, FILTER_PRESETS, Scene, SceneType, Storyboard
 
 _plt_rcparams_done = False
+
+# 裸下划线（未转义、且不构成显式下标 `_{...}`）——mathtext 会把它当上下标运算符，
+# 于是 `macro_ppi_yoy` 被渲染成 ``macro_p pi_y oy``，标识符整体错乱。
+_BARE_SUBSCRIPT = re.compile(r"(?<!\\)_(\{?)")
+
+
+def sanitize_latex_subscripts(latex: str) -> str:
+    """把裸下划线转成字面下划线，显式下标 `_{...}` 原样保留。
+
+    ``macro_ppi_yoy`` -> ``macro\\_ppi\\_yoy``（mathtext 渲染为 macro_ppi_yoy）
+    ``x_{1}`` -> ``x_{1}``（仍按真下标渲染）
+    已转义过的 ``\\_`` 不会被二次转义。
+    """
+    if "_" not in latex:
+        return latex
+    return _BARE_SUBSCRIPT.sub(lambda m: "_{" if m.group(1) else r"\_", latex)
+
+
+# 公式卡里可能出现中文指标名（因子工厂导出的「中文数学公式」）：mathtext 默认
+# 字体（DejaVu）没有 CJK 字形，会渲染成豆腐块。这里按可用性挑一个系统中文字体。
+_CJK_FONT_CANDIDATES = ("Microsoft YaHei", "SimHei", "SimSun",
+                        "Noto Sans CJK SC", "PingFang SC", "Source Han Sans SC")
+_mathtext_rc_cache: dict | None = None
+
+
+def _mathtext_cjk_rc() -> dict:
+    """返回让 mathtext 能渲染中文的 rc 参数（找不到中文字体时返回空字典）。"""
+    global _mathtext_rc_cache
+    if _mathtext_rc_cache is not None:
+        return _mathtext_rc_cache
+    from matplotlib import font_manager
+    family = None
+    for name in _CJK_FONT_CANDIDATES:
+        try:
+            font_manager.findfont(name, fallback_to_default=False)
+            family = name
+            break
+        except Exception:  # noqa: BLE001 - 字体缺失只是换下一个候选
+            continue
+    _mathtext_rc_cache = ({"mathtext.fontset": "custom", "mathtext.rm": family,
+                           "mathtext.it": f"{family}:italic",
+                           "mathtext.bf": f"{family}:bold"}
+                          if family else {})
+    return _mathtext_rc_cache
+
+
+# ---------------- LaTeX → 纯文字降级 ----------------
+
+_LATEX_PLAIN_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # amsmath cases 环境（mathtext 不支持）：只去掉环境标记，内容保留成文字
+    (re.compile(r"\\(?:begin|end)\{cases\}"), ""),
+    (re.compile(r"\\\\"), "；"),
+    (re.compile(r"&"), "，"),
+    # 常见命令 → 可读符号
+    (re.compile(r"\\mathbb\{1\}"), "1"),
+    (re.compile(r"\\cdot|\\times"), "×"),
+    (re.compile(r"\\Delta"), "Δ"),
+    (re.compile(r"\\operatorname\{([^{}]*)\}"), r"\1"),
+    (re.compile(r"\\text\{([^{}]*)\}"), r"\1"),
+    (re.compile(r"\\mathrm\{([^{}]*)\}"), r"\1"),
+    (re.compile(r"\\overline\{([^{}]*)\}"), r"\1"),
+    (re.compile(r"\\frac\{([^{}]*)\}\{([^{}]*)\}"), r"\1 / \2"),
+    (re.compile(r"\\left|\\right"), ""),
+    (re.compile(r"\\[a-zA-Z]+"), ""),          # 其余命令直接去掉反斜杠部分
+    (re.compile(r"[{}]"), ""),
+    (re.compile(r"\s+"), " "),
+)
+
+
+def _latex_to_plain(latex: str) -> str:
+    """把 LaTeX 公式退化成一行可读中文文字（仅用于渲染失败时的兜底）。"""
+    text = latex.strip()
+    for pattern, repl in _LATEX_PLAIN_RULES:
+        text = pattern.sub(repl, text)
+    text = text.replace("  ", " ").strip(" ；，")
+    return text or "公式详见下方文字说明"
+
+
+# 长公式拆行的语义断点：分号类连接词优先，其次逗号类，最后逻辑运算符。
+_LINE_BREAK_MARKERS = (r"\text{；否则 }", r"\text{；", r"\text{，则 }",
+                       r"\text{，", r"\quad", r"\\")
+
+
+def _split_latex_for_lines(latex: str) -> list[str]:
+    """按语义断点把一条长 LaTeX 拆成若干可独立渲染的片段。
+
+    断点标记保留在**后一行**开头（如「；否则 …」自成一行），这样每行读起来
+    都是完整语义，不会出现「则 …」被切断的半句。
+    """
+    text = latex.strip()
+    text = re.sub(r"\\(?:begin|end)\{cases\}", "", text).strip()
+    for marker in _LINE_BREAK_MARKERS:
+        if marker not in text:
+            continue
+        idx = text.find(marker)
+        head = text[:idx].strip()
+        tail = text[idx:].strip()
+        # 若断点前的内容也含同一标记，递归拆（最多三层，避免病态公式爆炸）
+        parts = [_split_latex_for_lines(head)] if marker in head else [[head]]
+        chunks = [c for group in parts for c in group] + [tail]
+        chunks = [c for c in chunks if c]
+        if len(chunks) >= 2:
+            return chunks
+    if "&" in text:
+        chunks = [c.strip() for c in text.split("&") if c.strip()]
+        if len(chunks) >= 2:
+            return chunks
+    return [text]
 
 
 # ---------------- 卡片渲染 ----------------
@@ -284,22 +395,84 @@ class CardRenderer:
                                radius=30, fill=self.colors["panel"])
         formula_img = self._latex_to_image(v.latex)
         if formula_img:
-            scale = min((self.w - self.margin * 3) / formula_img.width,
-                        (panel_h - 80) / formula_img.height, 3.0)
+            avail_w = self.w - self.margin * 3
+            avail_h = panel_h - 80
+            scale = min(avail_w / formula_img.width, avail_h / formula_img.height, 3.0)
+            if scale < 0.8:
+                # 长公式硬缩会小到看不清：按语义断点拆成多行、逐行渲染后竖排。
+                lines = self._latex_multiline(v.latex, avail_w, avail_h)
+                if lines:
+                    self._paste_formula_block(img, lines, py, panel_h)
+                    img.save(out_path)
+                    return
             formula_img = formula_img.resize(
                 (int(formula_img.width * scale), int(formula_img.height * scale)))
             img.paste(formula_img, ((self.w - formula_img.width) // 2,
                                     py + (panel_h - formula_img.height) // 2),
                       formula_img)
+        else:
+            # 公式渲染失败（例如含 mathtext 不支持的 amsmath 环境）时必须降级成
+            # 可读文字，绝不能留一张空白卡——空白卡等于这段内容彻底丢失。
+            self._draw_formula_fallback(draw, v.latex, py, panel_h)
         img.save(out_path)
 
-    def _latex_to_image(self, latex: str) -> Image.Image | None:
+    def _paste_formula_block(self, img: Image.Image, lines: list[Image.Image],
+                             py: int, panel_h: int) -> None:
+        """把多行公式图竖排居中贴进面板。"""
+        gap = 18
+        total_h = sum(im.height for im in lines) + gap * (len(lines) - 1)
+        y = py + (panel_h - total_h) // 2
+        for im in lines:
+            img.paste(im, ((self.w - im.width) // 2, y), im)
+            y += im.height + gap
+
+    def _latex_multiline(self, latex: str, avail_w: int,
+                         avail_h: int) -> list[Image.Image] | None:
+        """把超宽公式按语义断点拆行渲染；返回统一缩放后的行图列表。"""
+        parts = _split_latex_for_lines(latex)
+        if len(parts) < 2:
+            return None
+        imgs = [im for im in (self._latex_to_image(p, fontsize=40) for p in parts) if im]
+        if len(imgs) != len(parts):
+            return None
+        widest = max(im.width for im in imgs)
+        total_h = sum(im.height for im in imgs) + 18 * (len(imgs) - 1)
+        scale = min(avail_w / widest, avail_h / total_h, 2.4)
+        if scale <= 0:
+            return None
+        return [im.resize((max(1, int(im.width * scale)),
+                           max(1, int(im.height * scale)))) for im in imgs]
+
+    def _draw_formula_fallback(self, draw, latex: str, py: int, panel_h: int) -> None:
+        """把渲染不了的 LaTeX 退化成纯文字，画进公式面板。"""
+        text = _latex_to_plain(latex)
+        lines = self._wrap(text, self.font_body, self.w - self.margin * 2 - 96)
+        line_h = int(self.font_body.size * self.line_spacing)
+        block_h = len(lines) * line_h
+        y = py + (panel_h - block_h) // 2
+        for line in lines:
+            tw = draw.textlength(line, font=self.font_body)
+            if tw > self.w - self.margin * 2 - 64:  # 单行仍超宽：截断兜底
+                while line and draw.textlength(line + "…", font=self.font_body) > (
+                        self.w - self.margin * 2 - 64):
+                    line = line[:-1]
+                line += "…"
+            draw.text(((self.w - draw.textlength(line, font=self.font_body)) / 2, y),
+                      line, font=self.font_body, fill=self.colors["accent"])
+            y += line_h
+
+    def _latex_to_image(self, latex: str, fontsize: float = 28) -> Image.Image | None:
+        latex = sanitize_latex_subscripts(latex)
         try:
             fig = plt.figure(figsize=(8, 2), dpi=200)
-            fig.text(0.5, 0.5, f"${latex}$", ha="center", va="center",
-                     fontsize=28, color=self.colors["accent"])
-            buf_path = Path(self._tmp_dir) / "_formula.png"
-            fig.savefig(buf_path, transparent=True, bbox_inches="tight", pad_inches=0.2)
+            # 公式里可能含中文指标名（因子工厂导出的中文数学公式）：
+            # mathtext 默认字体没有 CJK 字形，必须切到系统 CJK 字体族，
+            # 否则中文会渲染成方块/豆腐块。
+            with matplotlib.rc_context(_mathtext_cjk_rc()):
+                fig.text(0.5, 0.5, f"${latex}$", ha="center", va="center",
+                         fontsize=fontsize, color=self.colors["accent"])
+                buf_path = Path(self._tmp_dir) / "_formula.png"
+                fig.savefig(buf_path, transparent=True, bbox_inches="tight", pad_inches=0.2)
             plt.close(fig)
             return Image.open(buf_path).convert("RGBA")
         except Exception:
@@ -548,6 +721,13 @@ class CardRenderer:
         area_bottom = self.h - tag_h
         area_h = max(1, area_bottom - area_top)
         max_w = self.w - self.margin * 2
+        # 图表标题是单行绘制的，长标题（如「因子净值曲线：一年期与沪深300同期对比」）
+        # 会超出右边缘被裁掉。按可用宽度等比缩小字号，保证整句完整上屏。
+        caption_font = self.font_title
+        cap_w = draw.textlength(caption, font=caption_font)
+        if cap_w > max_w:
+            size = max(32, int(caption_font.size * max_w / cap_w))
+            caption_font = ImageFont.truetype(self.style["fonts"]["title"], size)
 
         shown = False
         if v.image_path and Path(v.image_path).exists():
@@ -568,10 +748,10 @@ class CardRenderer:
             except Exception:
                 shown = False
 
-        draw.text((self.margin, head_top), caption, font=self.font_title,
+        draw.text((self.margin, head_top), caption, font=caption_font,
                   fill=self.colors["primary"])
-        draw.rectangle([self.margin, head_top + self.font_title.size + 14,
-                        self.margin + 100, head_top + self.font_title.size + 22],
+        draw.rectangle([self.margin, head_top + caption_font.size + 14,
+                        self.margin + 100, head_top + caption_font.size + 22],
                        fill=self.colors["accent"])
 
         if shown:
@@ -823,6 +1003,19 @@ def _kenburns_filter(scene_id: int, frames: int, width: int, height: int,
             f":s={width}x{height}:fps={fps}")
 
 
+def _video_seconds(path: Path) -> float:
+    """读视频实际时长（秒）；读不到返回 0.0，让调用方回退到旁白时长。"""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=20)
+        return float(out.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
 def _xfade_graph(durations: list[float], cross: float,
                  transitions: list[str] | None = None) -> tuple[str, float]:
     """xfade/acrossfade 链式 filter_complex：画面按接缝转场切换，音轨同步交叉淡化。
@@ -971,12 +1164,147 @@ def _scene_video(ctx: Context, scene: Scene, card: Path, workdir: Path,
     return out
 
 
+def _resolve_factor_id(ctx: Context, scene: Scene) -> str:
+    """定出该镜头要演绎哪支因子：镜头字段优先，其次内容包 meta.json。"""
+    fid = (scene.visual.kline_factor_id or "").strip()
+    if fid:
+        return fid
+    try:
+        meta_path = Path(ctx.input_path).parent / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        return str((meta.get("targets") or {}).get("factor_id") or "").strip()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+
+
+def _render_kline_scene(ctx: Context, scene: Scene,
+                        workdir: Path) -> tuple[Path | None, float]:
+    """渲染「逐笔流水 + K 线买卖点」动画。
+
+    返回 ``(视频路径, 动画时长)``；数据不足/失败时返回 ``(None, 0.0)``。
+    时长要回传给调用方：动画常比旁白长，合流时不能被旁白截断。
+
+    数据来自因子工厂库（只读）：逐笔明细定每一笔，个股日线画 K 线。
+    画面：左侧流水列表逐条上滚（日期/个股/盈亏），右侧对应那只股的 K 线缩略图，
+    信号 ▲ / 买入 ▲ / 卖出 ▼ 三点俱全，持仓区间高亮。
+    """
+    from ..core.factory_db import (DEFAULT_DB, load_all_trades, load_bars_batch,
+                                   thin_trades_by_month)
+    from ..renderers.trade_tape_anim import TapeRow, TapeSpec, render_trade_tape
+
+    factor_id = _resolve_factor_id(ctx, scene)
+    if not factor_id:
+        ctx.logger.warning("逐笔实录镜头缺少因子 id，跳过动画")
+        return None, 0.0
+
+    db_path = Path(os.environ.get("FACTORY_DB") or DEFAULT_DB)
+    all_trades = load_all_trades(db_path, factor_id)
+    if not all_trades:
+        ctx.logger.warning("因子 %s 无逐笔明细，跳过动画（库：%s）", factor_id, db_path)
+        return None, 0.0
+
+    script_cfg = ctx.config.get("script", {}) or {}
+    # 时间窗口：默认近 1 年（更早的 K 线在缩略图里挤到看不清）
+    days = int(script_cfg.get("trade_window_days", 365) or 365)
+    cutoff = _shift_date(_latest_signal(all_trades), -days)
+    window = [t for t in all_trades if t.signal_date >= cutoff] or all_trades
+
+    per_month = int(script_cfg.get("trades_per_month", 3) or 3)
+    picked = thin_trades_by_month(window, per_month)
+    # 同一只股票只留一笔：列表里重复出现同一标的会让观众困惑（「怎么又是它」），
+    # 也削弱了「因子能覆盖很多标的」这个论点。按时间顺序保留首次出现。
+    seen_codes: set[str] = set()
+    deduped: list = []
+    for t in picked:
+        if t.code in seen_codes:
+            continue
+        seen_codes.add(t.code)
+        deduped.append(t)
+    picked = deduped
+
+    # 每笔交易至少给足 ``sec_per_trade`` 秒——四幕演出（K 线生长→信号→买入→
+    # 卖出）要在这么长的时间里展开，太快观众来不及反应「哪里是买点」。
+    # 镜头总时长因此可能**超出旁白长度**，由调用方决定是拉长镜头还是等旁白。
+    sec_per_trade = float(script_cfg.get("sec_per_trade", 5.5) or 5.5)
+    max_rows = int(script_cfg.get("max_tape_rows", 12) or 12)
+
+    # K 线窗口：前 12 根铺垫（够看出进场前的走势，又不会让信号日出现得太晚——
+    # 铺垫期观众只能盯着空画布等），后 16 根让持有期走势和「卖出」标记有落位空间。
+    # 窗口共约 29 根，竖屏缩略图里每根 K 线的实体才看得清。
+    # 先按 2 倍候选量取 K 线，因为次新股/停牌股会被下面过滤掉，只取 max_rows 会不够。
+    cand = picked if len(picked) <= max_rows * 2 else [
+        picked[min(len(picked) - 1, int(i * len(picked) / (max_rows * 2)))]
+        for i in range(max_rows * 2)]
+    bars = load_bars_batch(db_path, [(t.code, t.signal_date) for t in cand],
+                           before=12, after=16)
+    rows = [TapeRow(trade=t, bars=bars.get((t.code, t.signal_date)) or [])
+            for t in cand]
+    # K 线太少（次新股 / 长期停牌 / 已退市）时画面空荡荡，且三个标记挤在一起，
+    # 不如换掉——这类标的讲不出「走势—信号—买卖」的完整故事。
+    rows = [r for r in rows if len(r.bars) >= 14]
+    if len(rows) > max_rows:
+        # 等间隔取样，保住时间跨度（首尾必留）
+        step = len(rows) / max_rows
+        rows = [rows[min(len(rows) - 1, int(i * step))] for i in range(max_rows)]
+    if not rows:
+        ctx.logger.warning("因子 %s 的抽稀样本取不到足够 K 线，跳过动画", factor_id)
+        return None, 0.0
+
+    # 动画时长 = 笔数 × 每笔秒数，且不短于旁白（否则旁白被截断）
+    narr = scene.audio_duration or scene.duration_hint or 18.0
+    duration = max(float(narr), len(rows) * sec_per_trade)
+
+    spec = TapeSpec(
+        width=int(ctx.config["video"]["width"]),
+        height=int(ctx.config["video"]["height"]),
+        fps=int(ctx.config["video"]["fps"]),
+        total_sec=float(duration),
+        title=scene.visual.kline_title or "逐笔交易实录",
+        subtitle=scene.visual.kline_code_label,
+        source_note="数据来源：因子工厂",
+        window_label=f"近 {days // 30} 个月" if days >= 60 else "近 1 个月",
+        total_trades=len(all_trades),
+        anonymize_code=bool((ctx.config.get("qc", {}) or {}).get("douyin_safe", True)),
+    )
+    out = workdir / f"tape_{scene.id:02d}.mp4"
+    ctx.logger.info("渲染逐笔实录动画：%s（全量 %d 笔，窗口 %d 笔，上屏 %d 笔，%.1fs）",
+                    factor_id, len(all_trades), len(window), len(rows), duration)
+    try:
+        rendered = render_trade_tape(rows, out, spec,
+                                     workdir=workdir / f"tape_frames_{scene.id:02d}")
+    except Exception as exc:  # noqa: BLE001 - 动画失败要能回退静态卡片，不能中断出片
+        ctx.logger.warning("逐笔实录动画渲染异常：%s", exc)
+        return None, 0.0
+    return (rendered, float(duration)) if rendered else (None, 0.0)
+
+
+def _latest_signal(trades: list) -> str:
+    """取最新信号日——时间窗口以此为基准往前推。"""
+    return max((t.signal_date for t in trades), default="2099-01-01")
+
+
+def _shift_date(date_str: str, days: int) -> str:
+    """日期字符串平移（负数为往前）。解析失败时原样返回，让窗口退化为全量。"""
+    from datetime import date, timedelta
+    try:
+        y, m, d = (int(x) for x in date_str.split("-"))
+        return (date(y, m, d) + timedelta(days=days)).isoformat()
+    except (ValueError, AttributeError):
+        return date_str
+
+
 def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
                         fade_in: bool = True, fade_out: bool = True,
-                        src_attr: str = "avatar_video_path") -> Path:
-    """视频素材镜头（数字人 / 图生视频）：以生成视频为画面，叠加 TTS 旁白音频。"""
+                        src_attr: str = "avatar_video_path",
+                        min_duration: float = 0.0) -> Path:
+    """视频素材镜头（数字人 / 图生视频）：以生成视频为画面，叠加 TTS 旁白音频。
+
+    ``min_duration``：画面至少播这么久。逐笔实录动画每笔要 3 秒多才能演完四幕，
+    总长常超过旁白——此时画面**不能**被旁白长度截断（截了就看不完卖出和盈亏），
+    所以取两者较长者，旁白播完后用静音补齐。
+    """
     import shutil
-    duration = scene.audio_duration or scene.duration_hint
+    duration = max(scene.audio_duration or scene.duration_hint or 0.0, min_duration)
     src = Path(getattr(scene.visual, src_attr))
     local_av = workdir / f"av_{scene.id:02d}{src.suffix}"
     shutil.copy(src, local_av)
@@ -984,9 +1312,16 @@ def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
 
     # i2v 素材时长固定（可能短于旁白），循环补齐避免画面黑尾；数字人素材与旁白等长
     args = (["-stream_loop", "-1"] if src_attr == "video_path" else [])         + ["-i", local_av.name]
+    pad_audio = False
     if scene.audio_path:
         shutil.copy(scene.audio_path, workdir / Path(scene.audio_path).name)
         args += ["-i", Path(scene.audio_path).name]
+        # 旁白短于画面时补静音，否则 -t 拉长会因音轨先结束而出现静默断点
+        narr = scene.audio_duration or 0.0
+        if duration > narr + 0.05:
+            args += ["-f", "lavfi", "-t", f"{duration - narr:.3f}",
+                     "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+            pad_audio = True
     else:
         args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
     w, h = ctx.config["video"]["width"], ctx.config["video"]["height"]
@@ -1001,8 +1336,13 @@ def _avatar_scene_video(ctx: Context, scene: Scene, workdir: Path,
     fc = _filter_chain(scene, workdir, logger=ctx.logger)
     if fc:
         vf_parts.append(fc)
-    args += ["-map", "0:v:0", "-map", "1:a:0",
-             "-t", f"{duration:.3f}",
+    # 旁白 + 补白静音两路音频时，用 concat 串起来（避免 amix 造成音量衰减）
+    if pad_audio:
+        args += ["-filter_complex", "[1:a:0][2:a:0]concat=n=2:v=0:a=1[aout]",
+                 "-map", "0:v:0", "-map", "[aout]"]
+    else:
+        args += ["-map", "0:v:0", "-map", "1:a:0"]
+    args += ["-t", f"{duration:.3f}",
              "-vf", ",".join(vf_parts),
              "-c:v", "libx264", "-pix_fmt", "yuv420p",
              "-c:a", "aac", "-ar", "44100", "-ac", "2", out.name]
@@ -1216,11 +1556,62 @@ def _retime_srt_for_cuts(srt_text: str, cuts: list[float], removed: float) -> st
     return pattern.sub(lambda m: f"{shift(m.group(1))} --> {shift(m.group(2))}", srt_text)
 
 
+def _retime_srt_for_durations(srt_text: str, narr_durations: list[float],
+                              video_durations: list[float], cross: float) -> str:
+    """把字幕从「旁白累计轴」重映射到「成片轴」。
+
+    SRT 在 s5 生成，按各镜头**旁白**时长累加 cursor；但 s6 按各镜头**视频**时长
+    拼接，且 xfade 每个接点收缩 cross。当某镜头视频明显长于旁白（逐笔实录镜头
+    77s vs 旁白 17s），该镜头之后的所有字幕都会提前一大截——表现为「K线出来后
+    字幕就对不上了」。
+
+    规则：字幕在所属镜头内的相对偏移保持不变，只把镜头起点从旁白轴换到成片轴。
+    普通镜头（视频时长≈旁白时长）映射后等价于旧的收缩补偿，不改变既有行为。
+    """
+    import re
+
+    narr_starts: list[float] = []
+    acc = 0.0
+    for d in narr_durations:
+        narr_starts.append(acc)
+        acc += d
+    video_starts: list[float] = []
+    acc = 0.0
+    for i, d in enumerate(video_durations):
+        if i > 0:
+            acc -= cross          # xfade 在第 i 个接点收缩 cross
+        video_starts.append(acc)
+        acc += d
+
+    def shift(ts: str) -> str:
+        h, m, rest = ts.split(":")
+        s, ms = rest.split(",")
+        t = int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+        idx = 0
+        for i, ns in enumerate(narr_starts):
+            if t >= ns - 0.001:
+                idx = i
+            else:
+                break
+        local = max(0.0, t - narr_starts[idx])
+        t = max(0.0, video_starts[idx] + local)
+        total = int(round(t * 1000))
+        hh, total = divmod(total, 3600_000)
+        mm, total = divmod(total, 60_000)
+        ss, mmm = divmod(total, 1000)
+        return f"{hh:02d}:{mm:02d}:{ss:02d},{mmm:03d}"
+
+    pattern = re.compile(
+        r"^(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})$", re.MULTILINE)
+    return pattern.sub(lambda m: f"{shift(m.group(1))} --> {shift(m.group(2))}", srt_text)
+
+
 def _finalize_compose(ctx: Context, video_in: Path, voice_in: Path,
                       workdir: Path, final: Path,
                       cuts: list[float] | None = None,
                       removed: float = 0.0,
-                      sfx_marks: list[tuple[str, float]] | None = None) -> None:
+                      sfx_marks: list[tuple[str, float]] | None = None,
+                      srt_durations: tuple[list[float], list[float], float] | None = None) -> None:
     """烧录字幕 + （可选 BGM 人声闪避 / 接缝音效）混音 + 响度归一化 + faststart。
 
     cuts/removed 非空时表示成片经过 xfade 收缩，需同步重映射字幕时间轴；
@@ -1228,7 +1619,11 @@ def _finalize_compose(ctx: Context, video_in: Path, voice_in: Path,
     （duration=first 口径），音效在其后叠加。
     """
     srt_text = (ctx.task_dir / "final.srt").read_text(encoding="utf-8")
-    if cuts:
+    if srt_durations is not None:
+        # 镜头视频长于旁白时必须按两套时长重映射，否则长镜头之后的字幕会提前。
+        narr, video, scross = srt_durations
+        srt_text = _retime_srt_for_durations(srt_text, narr, video, scross)
+    elif cuts:
         srt_text = _retime_srt_for_cuts(srt_text, cuts, removed)
     (workdir / "final.srt").write_text(srt_text, encoding="utf-8")
     style = _subtitle_style(ctx.config)
@@ -1297,6 +1692,21 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     total = len(storyboard.scenes)
     for si, scene in enumerate(storyboard.scenes, 1):
         idx = si - 1
+        if scene.visual.kline_case:
+            # K 线买卖点动画镜头（实测版核心）：现渲染一段动态交易过程视频，
+            # 再走与视频素材镜头相同的合流路径（叠旁白 + 淡变 + 控时长）。
+            kline_video, anim_sec = _render_kline_scene(ctx, scene, workdir)
+            if kline_video is not None:
+                scene.visual.video_path = str(kline_video)
+                # 动画时长常超过旁白（每笔 3 秒多才演得完四幕），此时画面不能被
+                # 旁白长度截断——否则观众看不到卖出和盈亏。取两者较长者。
+                scene_videos.append(_avatar_scene_video(
+                    ctx, scene, workdir, src_attr="video_path",
+                    fade_in=fade_in_flags[idx], fade_out=fade_out_flags[idx],
+                    min_duration=anim_sec))
+                scene.video_path = str(workdir / scene_videos[-1].name)
+                continue
+            ctx.logger.warning("镜头 %d 的 K 线动画渲染失败，回退静态卡片", scene.id)
         if (scene.visual.video_path
                 and Path(scene.visual.video_path).exists()):
             # 图生视频镜头：以 i2v 素材为画面（scale/pad + 接缝淡变 + 滤镜），叠加旁白
@@ -1329,7 +1739,11 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     import subprocess
 
     cross = float(cfg["video"].get("xfade_duration", 0.4))
-    durations = [s.audio_duration or s.duration_hint for s in storyboard.scenes]
+    # 时长必须以**实际渲染出的镜头视频**为准，不能用旁白时长：
+    # 逐笔实录这类动画镜头会刻意长于旁白（旁白讲完动画继续演），
+    # 若按旁白算 xfade 偏移，镜头后半段会被整段丢弃——表现为「成片比镜头总和短一截」。
+    durations = [_video_seconds(p) or (s.audio_duration or s.duration_hint)
+                 for p, s in zip(scene_videos, storyboard.scenes)]
     silent = workdir / "silent.mp4"
     xfade_ok = (len(scene_videos) > 1 and cross > 0
                 and min(durations) > cross * 2)
@@ -1355,11 +1769,14 @@ def _run_ffmpeg_cards(ctx: Context, storyboard: Storyboard, workdir: Path) -> Pa
     ffmpeg(["-i", silent.name, "-map", "0:a:0", "-c", "copy", voice.name], cwd=workdir)
 
     final = ctx.task_dir / "final.mp4"
-    # xfade 收缩了 (n-1)*cross 秒，字幕必须用同一时间轴重映射，否则每过接点就漂移 cross 秒。
-    # 重映射的比较基准是「未收缩轴」接点（Σd[0..k-1]），收缩轴接点会偏早导致字幕提前
-    cuts = [sum(durations[:i]) for i in range(1, len(durations))] if xfade_ok else None
+    # 字幕 SRT 按「旁白累计轴」生成，成片按「视频实际时长」拼接。两者在长镜头
+    # （逐笔实录 77s vs 旁白 17s）处会分叉，必须按两套时长重映射，否则长镜头
+    # 之后的所有字幕提前一大截。xfade 收缩量 cross 也要一并计入。
+    narr_durations = [s.audio_duration or s.duration_hint or 0.0
+                      for s in storyboard.scenes]
     _finalize_compose(ctx, silent, voice, workdir, final,
-                      cuts=cuts, removed=cross if xfade_ok else 0.0,
+                      srt_durations=(narr_durations, durations,
+                                     cross if xfade_ok else 0.0),
                       sfx_marks=_sfx_marks(storyboard, durations,
                                            shrunk=xfade_ok, cross=cross))
     shutil.move(workdir / final.name, final)

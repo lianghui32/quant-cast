@@ -1,0 +1,35 @@
+# 因子故事 Profile（合并版）：一支因子只出一版，约 2 分钟讲透一支因子的完整故事。
+#
+# 取代此前的「因子介绍版(quant_sci) + 因子实测版(factor_backtest)」双版方案——
+# 同一支因子发两条同质视频会被抖音判定为批量发布的低质内容。现在合并为一条：
+#   钩子(反差数字) → 这支因子在赌什么 → 它怎么算(公式/逻辑) → 回测成绩(净值+指标)
+#   → 实盘案例(K 线买卖点实录) → 这套东西的边界与风险
+# 既讲清原理，也带真实交易点，信息密度高、像一支完整的纪录片。
+profile: factor_story
+parser: markdown_article
+prompt_pack: factor_story
+style: quant_dark
+voices:
+  narrator: zh-CN-YunxiNeural
+# 介绍卡 + 数据图 + 公式 + 逻辑 + K 线实盘案例，一条片子把整条故事线走完
+scene_types: [hook_text, illustration, text_card, formula, code, chart, summary, disclaimer]
+cover_illustration: false       # 故事线以真实数据/公式为主，不插 AI 配图（避免"配图凑数"的模板感）
+kline_anim: true                # 实盘案例镜头：把「最近触发」演成 K 线买卖点动画
+transitions:
+  # 转场池仍保留（作为兜底），但 s2 会按镜头情绪优先分配（见 IMPACT_TRANSITIONS + 内容情绪规则）
+  pool: [zoomin, wipeleft, slideup, circleopen]
+video:
+  # 目标 2 分钟：介绍 + 战绩 + 实盘案例。QC 放行上限 = max_duration_sec + 30。
+  max_duration_sec: 120
+qc_rules: [sensitive_words, disclaimer, tech_probe, facts_consistency]
+qc:
+  facts_consistency: true   # 数字保真：口播/画面数值必须可溯源到 facts.json
+  douyin_safe: true         # 抖音合规：成片不得出现具体股票代码
+script:
+  max_narration_chars: 460      # 约 110-130 秒口播（2 分钟片长留出实盘案例的静默/解说时间）
+  hook_hint: "前 3 秒钩子：拿这支因子最反常识的一个数字开场（年化/回撤/胜率/逐笔超额的反差），不要用「今天讲一个因子」这种铺垫"
+  # 实盘案例镜头：精选少量最有代表性的交易，节奏紧凑
+  trade_window_days: 365        # 逐笔实录镜头的时间窗口（天）；更早的 K 线在缩略图里看不清
+  trades_per_month: 2           # 窗口内按月抽稀后每月留几笔
+  max_tape_rows: 6              # 实盘案例最多上屏几笔（4-6 笔精选，讲透而非罗列）
+  sec_per_trade: 4.0            # 每笔交易分到几秒——约 20-25 秒讲完几个买卖点
